@@ -1,5 +1,6 @@
 """Use the standard-library transport without cookies in this yt-dlp process."""
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.cookies import YoutubeDLCookieJar
 from yt_dlp.downloader.external import FFmpegFD
 from yt_dlp.utils import DownloadError
@@ -13,7 +14,7 @@ def discard(*args, **kwargs):
 
 
 def prepare_headers(self, request, headers):
-    for header in ("Cookie", "Authorization"):
+    for header in ("Cookie", "Cookie2", "Authorization"):
         headers.pop(header, None)
 
 
@@ -33,6 +34,7 @@ def refuse_external_download(*args, **kwargs):
 class AnalyzeStrictCookiesPP(PostProcessor):
     def __init__(self, downloader=None):
         super().__init__(downloader)
+        InfoExtractor._set_cookie = discard
         YoutubeDL._set_cookie = discard
         YoutubeDLCookieJar.set_cookie = discard
         YoutubeDLCookieJar.extract_cookies = discard

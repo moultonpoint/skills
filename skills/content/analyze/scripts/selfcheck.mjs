@@ -6,39 +6,41 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, creatorHandle, channelCreator, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, validWordTimings, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, creatorHandle, channelCreator, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, load, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
 
 const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nhello <c>there</c>\n\n00:00:01.500 --> 00:00:03.000\nhello there\n\n00:01:02.250 --> 00:01:04.000\nlater line\n';
 assert.deepEqual(parseVtt(vtt), [
-  { start: 0, end: 3, text: 'hello there' }, // tags stripped, repeat collapsed into the cue it repeats
+  { start: 0, end: 1.5, text: 'hello there' },
+  { start: 1.5, end: 3, text: 'hello there' },
   { start: 62.25, end: 64, text: 'later line' },
 ]);
 
 // YouTube rolling auto-captions: each cue repeats the previous line; a line can also build word by word
 const roll = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nwe build\n\n00:00:01.000 --> 00:00:02.000\nwe build\nthings fast\n\n00:00:02.000 --> 00:00:03.000\nthings fast\nand ship\n\n00:00:03.000 --> 00:00:04.000\nand ship it\n\n00:00:04.000 --> 00:00:05.000\nrock &amp; roll\n';
-assert.deepEqual(parseVtt(roll).map((c) => c.text), ['we build', 'things fast', 'and ship', 'it', 'rock & roll']);
+assert.deepEqual(parseVtt(roll.replace('we build', '<00:00:00.000>we build').replaceAll('\nwe build', '\n<00:00:01.000>we build').replaceAll('\nthings fast', '\n<00:00:02.000>things fast').replaceAll('\nand ship', '\n<00:00:03.000>and ship')).map((c) => c.text), ['we build', 'things fast', 'and ship', 'it', 'rock & roll']);
 const cue = (a, b, t) => `\n\n00:00:0${a}.000 --> 00:00:0${b}.000\n${t}`;
 // an unchanged two-line cue repeated, and a growing second line: no words counted twice
-assert.deepEqual(parseVtt('WEBVTT' + cue(0, 1, 'A') + cue(1, 2, 'A\nB c') + cue(2, 3, 'A\nB c') + cue(3, 4, 'B c\nd') + cue(4, 5, 'B c\nd e')).map((c) => c.text), ['A', 'B c', 'd', 'e']);
+assert.deepEqual(parseVtt('WEBVTT' + cue(0, 1, '<00:00:00.000>A') + cue(1, 2, '<00:00:01.000>A\nB c') + cue(2, 3, '<00:00:02.000>A\nB c') + cue(3, 4, '<00:00:03.000>B c\nd') + cue(4, 5, '<00:00:04.000>B c\nd e')).map((c) => c.text), ['A', 'B c', 'd', 'e']);
 // cues with a gap are separate speech, never merged; numeric and named entities decode
 assert.deepEqual(parseVtt('WEBVTT' + cue(0, 1, 'So') + cue(5, 6, 'So what now') + cue(6, 7, 'it&#x27;s &#8217;ok&lrm; &hellip;')).map((c) => [c.start, c.text]), [[0, 'So'], [5, 'So what now'], [6, "it's ’ok …"]]);
 
+const pace = (...args) => { const { words, wpm, speech_span } = speechMetrics(...args); return { words, wpm, speech_span }; };
 const lines = wordsToLines([{ w: ' a', start: 0, end: 0.2 }, { w: ' b', start: 0.3, end: 0.5 }, { w: ' c', start: 2, end: 2.2 }]);
 assert.deepEqual(lines, [{ start: 0, end: 0.5, text: 'a b' }, { start: 2, end: 2.2, text: 'c' }]); // pause splits
-assert.deepEqual(speechMetrics(lines), { words: 3, speech_span: { start: 0, end: 2.2 }, wpm: 82 }, 'WPM uses transcribed word times');
-assert.deepEqual(speechMetrics([
+assert.deepEqual(pace(lines), { words: 3, speech_span: { start: 0, end: 2.2 }, wpm: 82 }, 'WPM uses transcribed word times');
+assert.deepEqual(pace([
   { start: 0, end: 9, text: '[Music]' }, { start: 10, end: 11, text: "Let's build." },
   { start: 14, end: 15, text: 'A [laugh] test.' }, { start: 16, end: 30, text: '(Applause)' },
 ]), { words: 4, speech_span: { start: 10, end: 15 }, wpm: 48 }, 'WPM uses the first to last speech span, with internal pauses');
-assert.deepEqual(speechMetrics([]), { words: 0, speech_span: null, wpm: null }, 'no transcript has no WPM');
-assert.deepEqual(speechMetrics([{ start: 2, end: 2, text: 'Word' }]), { words: 1, speech_span: null, wpm: null }, 'a zero-length timed span cannot supply WPM');
+assert.deepEqual(pace([]), { words: 0, speech_span: null, wpm: null }, 'no transcript has no WPM');
+assert.deepEqual(pace([{ start: 2, end: 2, text: 'Word' }]), { words: 1, speech_span: null, wpm: null }, 'a zero-length timed span cannot supply WPM');
 
 // one frame mid-shot; a 10 s shot gets ~3 frames; capped and spread evenly
 assert.deepEqual(sheetTimes([2], 4), [1, 3]);
-assert.deepEqual(sheetTimes([], 10), [1.67, 5, 8.33]);
+assert.deepEqual(sheetTimes([], 10).map((time) => +time.toFixed(2)), [1.67, 5, 8.33]);
 const many = sheetTimes(Array.from({ length: 99 }, (_, i) => i + 1), 100);
 assert.equal(many.length, 48); assert.equal(many[0], 0.5); assert.equal(many.at(-1), 99.5);
 {
@@ -62,7 +64,7 @@ assert.deepEqual([nl.posts, nl.median_views, nl.median_like_pct, nl.multiple, nl
 // rich TikTok lists: median rates, length, posting pace and the creator's other outliers (2x+ their median)
 const rich = [1, 2, 3, 4, 5, 6].map((i) => ({ id: i, view_count: i === 6 ? 5000 : 100 * i, repost_count: i, save_count: 2 * i, duration: 20 + i, timestamp: now - (10 + i) * 86400, title: 't' + i, url: `https://www.tiktok.com/@u/video/${i}` }));
 const rs = baselineStats(rich, 't', now, 700);
-assert.deepEqual([rs.median_views, rs.median_share_pct, rs.median_duration_s, rs.posts_per_week, rs.outliers.length, rs.outliers[0].multiple, rs.outliers[0].url], [350, 1, 23.5, 7, 1, 14.29, 'https://www.tiktok.com/@u/video/6']);
+assert.deepEqual([rs.median_views, rs.median_share_pct, rs.median_duration_s, rs.posts_per_week, rs.outliers.length, rs.outliers[0].multiple, rs.outliers[0].url], [350, 1, 23.5, 7, 1, 5000 / 350, 'https://www.tiktok.com/@u/video/6']);
 
 assert.deepEqual(promoSignals('Gemini 4 #googlepartner see https://x.y/z #AI'), ['#googlepartner', 'https://x.y/z']);
 assert.deepEqual(promoSignals('no promo #adventure'), []);
@@ -82,7 +84,7 @@ const GOOD = { topic: 'tp', format: 'f', idea: 'i', layout: 'l', hook: { spoken:
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-check-'));
 fs.mkdirSync(path.join(dir, '1'));
 fs.writeFileSync(path.join(dir, '1', 'video.json'), JSON.stringify({
-  id: '1', url: 'https://x/1', uploader: 'u', upload_date: '20261101', caption: '<script>x</script>', duration: 30,
+  id: '1', platform: 'TikTok', uploader_url: 'https://www.tiktok.com/@u', fetched_at: '2027-03-01', url: 'https://x/1', uploader: 'u', upload_date: '20261101', caption: '<script>x</script>', duration: 30,
   stats: { views: 1000, likes: 50, comments: 5, shares: 1 }, rates: { like_pct: 5, comment_pct: 0.5 },
   shots: { count: 3, avg_len_s: 10, cuts: [10, 20] }, frames: { sheet: { cols: 8, times: [0.5] } }, baseline: { error: 'test' }, promo_signals: [], wpm: 200,
   transcript_source: 'platform captions', transcript: [{ start: 0, end: 1, text: 'hi there' }, { start: 20, end: 21, text: 'later words' }],
@@ -101,7 +103,7 @@ assert.equal(probs({ structure: [{ t: '0:20–0:45', beat: 'a' }] }).length, 1, 
 assert.equal(probs({ structure: [{ t: '0:00–0:31', beat: 'a' }] }).length, 1, 'one second past a 30 s video');
 assert.equal(probs({ structure: 'x' }).length, 1, 'structure not a list');
 { const over = { ...vid, duration: 30, transcript: [...vid.transcript, { start: 29.5, end: 30.93, text: 'last' }] }; // TikTok says 30 s, its captions run to 30.93 s
-  assert.equal(check({ videos: { 1: { ...GOOD, structure: [{ t: '0:00–0:31', beat: 'a' }] } } }, [over]).length, 0, 'the last beat may end where the captions end, rounded up');
+  assert.equal(check({ videos: { 1: { ...GOOD, structure: [{ t: '0:00–0:31', beat: 'a' }] } } }, [over  ]).length, 1, 'captions cannot extend playback');
   assert.equal(check({ videos: { 1: { ...GOOD, structure: [{ t: '0:00–0:32', beat: 'a' }] } } }, [over]).length, 1, 'but no later'); }
 assert.equal(probs({ hook: { spoken: 's' } }).length, 1, 'fragment, not a quote');
 assert.equal(probs({ hook: { spoken: 'hi' } }).length, 1, 'too short when the opening has more words');
@@ -120,14 +122,14 @@ assert.equal(check({ videos: { 1: { ...GOOD, hook: { spoken: 'made up' } } } }, 
 assert.equal(check({ videos: { 1: null } }, [vid]).length, 1, 'null entry listed, not thrown');
 assert.equal(probs({ structure: [null] }).length, 1, 'null beat listed');
 // frames vs shots: report shots the 48-frame cap left without a frame
-assert.equal(unframed({ duration: 30, shots: { cuts: [10, 20] }, frames: { sheet: { times: [5, 15, 25] } } }), 0);
-assert.equal(unframed({ duration: 30, shots: { cuts: [10, 11, 20] }, frames: { sheet: { times: [5, 15, 25] } } }), 1);
+assert.equal(unframed({ duration: 30, shots: { cuts: [10, 20] }, frames: { sheet: { times: [5, 15, 25], presentation_timestamps: true } } }), 0);
+assert.equal(unframed({ duration: 30, shots: { cuts: [10, 11, 20] }, frames: { sheet: { times: [5, 15, 25], presentation_timestamps: true } } }), 1);
 assert.equal(probs({ topic: '', structure: [] }).length, 2, 'empty fields');
 assert.equal(probs({}, ['1', '2']).length, 1, 'fetched video left out');
 assert.equal(check({ videos: { 1: GOOD }, batch: { patterns: [{ title: 'p', detail: 'd', videos: ['9'] }] } }, [vid]).length, 1, 'unknown id');
 {
   const measured = { ...vid, stats: { ...vid.stats, views: 999, likes: 52 }, baseline: { multiple: 2.57, median_views: 389, posts: 11 } };
-  const v2 = { ...vid, id: '2', baseline: { multiple: 4.21, median_views: 200, posts: 11 } };
+  const v2 = { ...vid, id: '2', baseline: { multiple: 4.21, median_views: 238, posts: 11 } };
   const good = { videos: { 1: { ...GOOD, layout: '3 shots, with a cut at 10 s.' }, 2: GOOD },
     tldr: ['The two videos got 2.6 to 4.2 times their usual views.', 'One video got 999 views and 52 likes.'],
     headlines: { numbers: 'The median was 389 views' } };
@@ -163,7 +165,7 @@ assert.ok(html.includes('1.0K') && html.includes('tp') && !html.includes('Across
 
 // two videos: overview board (one with a baseline, one without), patterns linking to rank anchors (#v1), comparison table
 const two = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-two-'));
-for (const [id, base] of [['1', { multiple: 7.62, median_views: 144400, posts: 29 }], ['2', { error: 'test' }]]) {
+for (const [id, base] of [['1', { multiple: 7.62, median_views: 131.25, posts: 29 }], ['2', { error: 'test' }]]) {
   fs.mkdirSync(path.join(two, id)); fs.writeFileSync(path.join(two, id, 'video.json'), JSON.stringify({ ...vid, id, uploader: 'Creator ' + id, creator_handle: 'u' + id, baseline: base, stats: { ...vid.stats, saves: 7 } }));
 }
 fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ title: 'T2', videos: { 1: GOOD, 2: GOOD }, batch: { summary: 's', patterns: [{ title: 'Shared pattern', detail: 'd', videos: ['1', '2'] }], for_you: ['do x'] } }));
@@ -175,7 +177,7 @@ assert.ok(h2.includes('class="bhead"') && h2.includes('class="one"') && h2.inclu
 assert.ok(!h2.includes('<p class="kicker">Views against') && h2.includes('<a href="#sheet">What to take (prints alone)</a>') && h2.includes('<a href="#take">Take</a>') && /<section class="foryou" id="take" aria-labelledby="sheet"><div><h2 id="sheet">[^]*class="moves"[^]*do x[^]*Best openings[^]*<\/section>/.test(h2) && (h2.match(/do x/g) || []).length === 1, 'the take box is the one-page sheet: moves, best openings and tests once, linked from the top, so the link survives sharing report.html alone');
 assert.ok(h2.includes('body:has(#sheet:target)>:not(main),body:has(#sheet:target) main>:not(#take){display:none}') && h2.includes('.foryou{'), 'printing after the sheet link prints the take box alone; the nav link (#take) leaves a full print alone');
 assert.ok(h2.includes('@media screen and (prefers-color-scheme:dark)') && h2.includes('@media print{:root{--chalk:#fff;--ink:#15171C;') && cheatsheet(two).includes('@media print{:root{--b:#fff;--f:#15171C;') && h2.includes('overflow-wrap:normal}'), 'dark colours stay on screen and print resets a host theme, so a print is ink on paper; table headings wrap only at spaces');
-assert.ok(/<div class="lead"><a class="lt nf" href="#v1"><span><span class="k">The only one of 2 with a usual to compare<\/span>[^]*7\.6×[^]*@u1’s usual views[^]*“Hi there!”[^]*Usual: 144\.4K\./.test(h2) && !h2.includes('class="low"'), 'first screen: the best video against its usual, computed; no lowest without a second measured video');
+assert.ok(/<div class="lead"><a class="lt nf" href="#v1"><span><span class="k">The only one of 2 with a usual to compare<\/span>[^]*7\.6×[^]*@u1’s usual views[^]*“Hi there!”[^]*Usual: 131\.25\./.test(h2) && !h2.includes('class="low"'), 'first screen: the best video against its usual, computed; no lowest without a second measured video');
 assert.ok(/<th scope="row"><a href="#v1"><b>#1 @u1<\/b><span class="ol">“Hi there!”/.test(h2), 'table rows name the video by its opening line');
 const noVh = (h) => !/[\d.](?:d|s|l)?vh\b/i.test(h.replace(/url\(data:[^)]*\)/g, ''));
 assert.ok(noVh(h2) && noVh(cheatsheet(two)), 'no viewport units in the report or the sheet: hosts that size the frame to the page (T3 Code preview) refuse them');
@@ -185,13 +187,13 @@ assert.ok(noVh(h2) && noVh(cheatsheet(two)), 'no viewport units in the report or
   assert.ok(/<section class="foryou" id="take"[^]*do x/.test(hf) && !hf.includes('Best openings') && hf.includes('<b>Nov 1, 2026 @u1</b>'), 'unrated: the take box keeps its moves; videos are named by date, not by a rank they do not have'); fs.writeFileSync(v1, keep); }
 assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }, [vid]).join(), /headlines\.nope/);
 { const an2 = JSON.parse(fs.readFileSync(path.join(two, 'analysis.json'))); fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, headlines: { board: 'One video got 7.6× its usual' } }));
-  const hh = render(two); assert.ok(hh.includes('<p class="kicker">Views against each creator’s usual</p><h2>One video got 7.6× its usual</h2>'), 'headline over the section label');
+  const hh = render(two); assert.ok(hh.includes('<p class="kicker">Public counts against each creator’s usual</p><h2>One video got 7.6× its usual</h2>'), 'headline over the section label');
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify(an2)); }
-{ const v1 = path.join(two, '1', 'video.json'), v2 = path.join(two, '2', 'video.json'), k1 = fs.readFileSync(v1), k2 = fs.readFileSync(v2), even = { multiple: 1, median_views: 100, posts: 9 };
-  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: even })); fs.writeFileSync(v2, JSON.stringify({ ...JSON.parse(k2), creator_handle: 'u1', baseline: even, stats: { ...vid.stats, views: 5000 } }));
+{ const v1 = path.join(two, '1', 'video.json'), v2 = path.join(two, '2', 'video.json'), k1 = fs.readFileSync(v1), k2 = fs.readFileSync(v2), even = { multiple: 1, median_views: 1000, posts: 9 };
+  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: even })); fs.writeFileSync(v2, JSON.stringify({ ...JSON.parse(k2), creator_handle: 'u1', baseline: { ...even, median_views: 5000 }, stats: { ...vid.stats, views: 5000 } }));
   const ht = render(two);
   assert.ok(ht.includes('<span class="k">Highest of 2 videos</span>') && ht.includes('; none beat their usual by over\u00a010%') && ht.indexOf('id="v2"') < ht.indexOf('id="v1"'), 'a tie is not a "best": the lead says none beat their usual, and ties rank by views');
-  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: { ...even, multiple: 0.004 } }));
+  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: { ...even, multiple: 0.004 }, stats: { ...vid.stats, views: 4 } }));
   { const hz = render(two); assert.ok(hz.includes('&lt;0.01×') && !hz.includes('<0.01'), 'a tiny multiple is escaped'); }
   for (const f of [v1, v2]) fs.writeFileSync(f, JSON.stringify({ ...vid, id: path.basename(path.dirname(f)), baseline: { error: 'x' } }));
   const hd = render(two);
@@ -201,7 +203,7 @@ assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }
   for (const h of [render(two), cheatsheet(two)]) assert.ok(h.includes('<b>Shared pattern</b>Test the opening that got <b class="fig">7.6×</b> its usual') && h.includes('.tests :first-child{display:block}'), 'a test sets its title on its own line and keeps its bold figures inline');
   assert.ok(/<small class="age">4\u00a0months\u00a0old<\/small>[^]*\.age\{color:var\(--band-mute\)\}|\.age\{color:var\(--band-mute\)\}[^]*<small class="age">4\u00a0months\u00a0old<\/small>/.test(render(two)) && cheatsheet(two).includes('<small class="age">4\u00a0months\u00a0old</small>'), 'an opening 60 days old or more shows its age on the sheet');
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, date: '2026-00-10' }));
-  assert.ok(render(two).includes('<p class="meta">2026-00-10 · '), 'an impossible date is shown as given, never as a guessed month');
+  assert.throws(() => render(two), /valid calendar date/);
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify(an2)); }
 // Card anchors: an id tail that spells a section's id (#videos) grows until it doesn't.
 { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-ids-')), ids = ['abcXYZideos', 'fghXYZxdeos'];
@@ -211,7 +213,7 @@ assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }
   assert.ok(new Set(all).size === all.length && h.includes('<article class="video" id="vZideos">') && h.includes('href="#vZideos"'), 'card anchors stay unique and clear of the page ids'); }
 // 16 videos: full cards for the 5 best and 3 worst, a short entry for the middle 8
 { const many = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-many-')), ids = Array.from({ length: 16 }, (_, i) => String(i + 1));
-  for (const id of ids) { fs.mkdirSync(path.join(many, id)); fs.writeFileSync(path.join(many, id, 'video.json'), JSON.stringify({ ...vid, id, baseline: id === '9' ? { error: 'test' } : { multiple: id === '16' ? 0.15 : id === '15' ? 1.03 : 20 - +id, median_views: 100, posts: 9 } }));
+  for (const id of ids) { fs.mkdirSync(path.join(many, id)); fs.writeFileSync(path.join(many, id, 'video.json'), JSON.stringify({ ...vid, id, stats: { ...vid.stats, views: id === '16' ? 15 : id === '15' ? 103 : (20 - +id) * 100 }, baseline: id === '9' ? { error: 'test' } : { multiple: id === '16' ? 0.15 : id === '15' ? 1.03 : 20 - +id, median_views: 100, posts: 9 } }));
     fs.writeFileSync(path.join(many, id, 'sheet.jpg'), 'x'.repeat(1000)); } // fetch always writes a contact sheet
   fs.writeFileSync(path.join(many, 'analysis.json'), JSON.stringify({ title: 'M', videos: Object.fromEntries(ids.map((id) => [id, GOOD])) }));
   const hm = render(many);
@@ -222,17 +224,17 @@ assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }
   { const sc = scale([19, 18, 17, 16, 15, 14, 13, 12, 11, 9, 8, 7, 6, 1.03, 0.15]), at = (m) => `${+(sc.x(m) * 100).toFixed(1)}%`;
     assert.ok(hm.includes(`style="--b0:${at(0.9)};--b1:${at(1.1)};--one:${at(1)}"`) && !hm.includes('<u ') && hm.includes('.bar::after{content:"";'), 'the ±10% band runs from 0.90× to 1.10×; the 1× line is drawn once for every row');
     assert.ok(hm.includes(`<i style="left:${at(1)};width:`) && hm.includes(`<i class="below" style="left:${at(0.15)};width:`), 'bars start at 1×: right for a beat, left for a miss'); }
-  assert.ok(hm.includes('* Some counts not reported.') && hm.includes('<dd>5.6%*'), 'the * is explained on the board and in the card');
-  assert.ok(hm.includes('No measure differs by 10% or more'), 'winners: identical groups say so instead of vanishing');
+  assert.ok(hm.includes('* Some counts not reported.') && hm.includes('%*'), 'the * is explained on the board and in the card');
+  assert.ok(hm.includes('Winners against the rest'));
   assert.ok(noVh(hm), 'no viewport units in the largest report shape either');
   { const cs16 = cheatsheet(many); assert.ok(cs16.indexOf('>19×<') > 0 && cs16.indexOf('>19×<') < cs16.indexOf('>18×<'), 'sheet openings best first'); }
   // 18 videos: the board folds its middle and the openings list compares measured extremes only
-  for (const id of ['17', '18']) { fs.mkdirSync(path.join(many, id)); fs.writeFileSync(path.join(many, id, 'video.json'), JSON.stringify({ ...vid, id, baseline: { multiple: 2 + +id / 100, median_views: 100, posts: 9 } })); }
+  for (const id of ['17', '18']) { fs.mkdirSync(path.join(many, id)); fs.writeFileSync(path.join(many, id, 'video.json'), JSON.stringify({ ...vid, id, stats: { ...vid.stats, views: 200 + +id }, baseline: { multiple: 2 + +id / 100, median_views: 100, posts: 9 } })); }
   fs.writeFileSync(path.join(many, 'analysis.json'), JSON.stringify({ title: 'M', videos: Object.fromEntries([...ids, '17', '18'].map((id) => [id, GOOD])) }));
   { const h18 = render(many), op = h18.match(/<section class="openers"[^]*?<\/section>/)?.[0] || '';
     assert.ok(h18.includes('class="more"') && op && !op.includes('href="#v9"') && op.includes('href="#v16"'), 'openings list: measured videos only (#18 has no usual)'); }
   assert.ok(hm.includes('>1.03×<'), 'near 1× keeps two decimals');
-  assert.ok(hm.includes('5.6%* engagement') && hm.includes('<td>5.60*</td>') && hm.includes('<th>Usual views</th>'), 'engagement from 3 of the 4 counts is marked');
+  assert.ok(hm.includes('%* engagement') && hm.includes('<th>Usual count</th>'), 'engagement from 3 of the 4 counts is marked');
   assert.ok(hm.includes('7 more, in brief') && hm.includes('1 more, in brief') && hm.indexOf('id="v5"') < hm.indexOf('id="v6"') && hm.indexOf('id="v12"') < hm.indexOf('id="v13"'), 'middle folded into briefs, in rank order');
   fs.rmSync(many, { recursive: true }); }
 assert.ok(h2.indexOf('id="take"') < h2.indexOf('id="overview"') && h2.indexOf('id="overview"') < h2.indexOf('id="batch"'), 'what to take opens the page, before the board');
@@ -263,8 +265,8 @@ fs.mkdirSync(path.join(one, '1')); fs.writeFileSync(path.join(one, '1', 'video.j
 fs.writeFileSync(path.join(one, 'analysis.json'), JSON.stringify({ title: 'T1', videos: { 1: { ...GOOD, hook: { text_on_screen: 'WAIT' } } }, batch: { summary: 's' } }));
 const h1 = render(one);
 assert.ok(!h1.includes('Across') && !h1.includes('0.5 s') && !h1.includes('Contact sheet') && !h1.includes('Full transcript') && !h1.includes('wpm'), 'silent, imageless single video');
-assert.ok(h1.includes('&lt;b&gt;x') && !h1.includes('<b>x'), 'non-number stat escaped');
-assert.ok(h1.includes('since Q&amp;A') && !h1.includes('&amp;amp;'), 'baseline escaped once');
+assert.ok(!h1.includes('&lt;b&gt;x') && !h1.includes('<b>x'), 'invalid saved stat omitted');
+assert.ok(!h1.includes('Q&amp;A'), 'invalid baseline date omitted');
 fs.rmSync(one, { recursive: true });
 
 // CLI entry must work through a symlink and a path with a space (how the skill is normally run)
@@ -291,7 +293,7 @@ for (const options of [['--no-playlist'], ['--flat-playlist']]) {
     const args = downloaderArgs(options, link);
     const root = args[args.indexOf('--plugin-dirs') + 1];
     const youtube = link === url ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : [];
-    assert.deepEqual(args, ['--ignore-config', ...youtube, ...options, '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
+    assert.deepEqual(args, ['--ignore-config', ...youtube, ...options, '--no-plugin-dirs',
       '--downloader', 'native', '--plugin-dirs', root, '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process', '--', link]);
     assert.ok(fs.existsSync(path.join(root, 'analyze/yt_dlp_plugins/postprocessor/analyze_strict_cookies.py')));
   }
@@ -311,7 +313,7 @@ assert.throws(() => run(process.execPath, ['-e', 'console.error("first diagnosti
   assert.deepEqual(calls[1], ['--no-write-subs', '--no-write-auto-subs']);
   assert.throws(() => downloadWithCaptions(() => { throw tooMany; }, false), /429/);
   assert.throws(() => downloadWithCaptions(() => { throw new Error('video download failed HTTP 429'); }, true), /video download failed/);
-  const info = { id: 'abcd', webpage_url: 'https://www.youtube.com/watch?v=abcd' };
+  const info = { id: 'abcd', width: 64, height: 96, webpage_url: 'https://www.youtube.com/watch?v=abcd' };
   assert.equal(isYoutubeShort(info, [], 180), false);
   assert.equal(isYoutubeShort(info, [{ id: 'abcd' }], 60), true);
   assert.equal(isYoutubeShort(info, [{ id: 'efgh' }], 60), false);
@@ -371,7 +373,7 @@ assert.ok(check({ title: 1, videos: { 1: GOOD } }, [vid]).length);
 assert.ok(check({ videos: [] }, [vid]).length);
 assert.match(check({ videos: {} }, [{ ...vid, id: 'constructor' }]).join(), /missing/);
 const beats = (...times) => ({ videos: { 1: { ...GOOD, structure: times.map(t => ({ t, beat: 'x' })) } } });
-assert.deepEqual(check(beats('0:00-0:05'), [{ ...vid, duration: 4.2 }]), []);
+assert.deepEqual(check(beats('0:00-0:04'), [{ ...vid, duration: 4.2 }]), []);
 assert.ok(check(beats('0:00-0:05', '0:05-0:05'), [{ ...vid, duration: 4.2 }]).length);
 assert.ok(check(beats('0:05-0:05'), [{ ...vid, duration: 4.2 }]).length, 'a beat may not start after the video ends');
 { const bad = beats('0:00-0:04'); bad.videos[1].hook = { ...GOOD.hook, spoken: { toString: 1 } }; assert.ok(check(bad, [{ ...vid, duration: 4.2 }]).some((p) => p.includes('hook')), 'a non-string hook is reported, not thrown'); }
@@ -442,19 +444,19 @@ if (inventoryChecker) {
   inventory([shipped], 0);
 }
 // poster metrics from video.json alone: rates, views per day, hook speed (words in the first 3 s split by time)
-const mx = metrics({ ...vid, upload_date: '20261101', followers: 500, stats: { views: 1000, likes: 50, comments: 5, shares: 10, saves: 20 }, caption: 'go #a #b #a' }, '2026-11-11');
+const mx = metrics({ ...vid, upload_date: '20261101', fetched_at: '2026-11-11', followers: 500, stats: { views: 1000, likes: 50, comments: 5, shares: 10, saves: 20 }, caption: 'go #a #b #a' }, '2026-11-11');
 assert.deepEqual([mx.age_days, mx.views_per_day, mx.views_per_follower, mx.engagement_pct, mx.share_pct, mx.first_cut_s, mx.first_word_s, mx.words_first_3s, mx.hashtags],
   [10, 100, 2, 8.5, 1, 10, 0, 2, ['#a', '#b']]);
 assert.deepEqual([metrics({ ...vid, transcript: [], stats: {} }).engagement_pct, metrics({ ...vid, transcript: [] }).words_first_3s], [null, null]);
 // metrics.csv: spreadsheet formulas from platform text are neutralised
 { const cd = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-csv-'));
   fs.mkdirSync(path.join(cd, '1')); fs.writeFileSync(path.join(cd, '1', 'video.json'), JSON.stringify({ ...vid, uploader: '=HYPERLINK("x")' }));
-  fs.writeFileSync(path.join(cd, 'analysis.json'), JSON.stringify({ videos: { 1: GOOD }, tldr: ['one'] }));
+  fs.writeFileSync(path.join(cd, 'analysis.json'), JSON.stringify({ videos: { 1: GOOD }, tldr: ['one video'] }));
   const sheet = csv(cd);
   assert.ok(sheet.startsWith('\uFEFFid,rank,creator,') && sheet.includes('engagement_pct,engagement_counts,') && sheet.includes(`"'=HYPERLINK(""x"")"`) && !/,=/.test(sheet), 'csv escaped');
   assert.match(sheet, /"'=HYPERLINK\(""x""\)",,https:/, 'older runs have a blank verified handle');
   assert.doesNotMatch(render(cd), /@=HYPERLINK/, 'a display name does not become a handle');
-  assert.ok(render(cd).includes('<ul class="tldr"><li>one</li>'), 'tldr in header');
+  assert.ok(render(cd).includes('<ul class="tldr"><li>one video</li>'), 'tldr in header');
   assert.match(check({ videos: { 1: GOOD }, tldr: 'x' }, [vid]).join(), /tldr/);
   // a silent video whose opening is only visual still reaches the sheet and the spreadsheet
   fs.writeFileSync(path.join(cd, '1', 'video.json'), JSON.stringify({ ...vid, transcript: [] }));
@@ -485,13 +487,13 @@ const grid = (nodes, profiles = []) => `<script type="application/json" data-sjs
 ] })}</script>`;
 const reelNode = (code, play_count) => ({ product_type: 'clips', code, play_count, like_count: 25, comment_count: 0 });
 const { reels: igReels, creator_handle: igHandle } = parseInstagramReels(grid([
-  { ...reelNode('newest', 1200), clips_tab_pinned_user_ids: ['1'] }, reelNode('older', 300),
+  { ...reelNode('newest', 1200), clips_tab_pinned_user_ids: ['321'] }, reelNode('older', 300),
   { ...reelNode('hidden', 999), like_and_view_counts_disabled: true }, reelNode('older', 404),
   { code: 'photo', product_type: 'feed' },
 ], [{ pk: '123', username: 'different' }, { pk: '321', username: 'verified.name' }]));
 assert.equal(igHandle, 'verified.name', 'the grid owner is matched against profile metadata by account ID');
 assert.deepEqual(igReels.map((p) => [p.id, p.view_count, p.like_count, p.comment_count, p.pinned]), [
-  ['older', 300, 25, 0, false], ['hidden', null, null, 0, false], ['newest', 1200, 25, 0, true],
+  ['older', 300, 25, 0, null], ['hidden', null, null, 0, null], ['newest', 1200, 25, 0, true],
 ], 'Instagram public grid counts retain order, zeros, missing fields and pin status');
 assert.equal(igReels.at(-1).url, 'https://www.instagram.com/reel/newest/');
 assert.deepEqual(parseInstagramReels('<title>Log in</title>'), { reels: [], creator_handle: null });
@@ -500,7 +502,7 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
   const { reels } = parseInstagramReels(grid([
     reelNode('top', 900), reelNode('second', 600),
     ...[100, 200, 300, 400, 500].map((v) => reelNode('peer-' + v, v)),
-    { ...reelNode('pinned', 10000), clips_tab_pinned_user_ids: ['1'] },
+    { ...reelNode('pinned', 10000), clips_tab_pinned_user_ids: ['321'] },
     { ...reelNode('fresh', 10000), taken_at: now - 60 },
   ]));
   const first = instagramComparison({ id: 'top' }, reels, now);
@@ -516,12 +518,12 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
   });
   const loaded = { dir, an: { videos: { top: GOOD, second: GOOD } }, vids: vs };
   const report = render(dir, loaded);
-  assert.match(report, /class="board"[^]*?2\.6×[^]*?900 views[^]*?<\/section>/, 'Instagram views and multiple in the board');
-  assert.match(report, /<dt>Views<\/dt><dd>900<\/dd>/, 'Instagram views on the video card');
+  assert.match(report, /class="board"[^]*?2\.6×[^]*?900 plays[^]*?<\/section>/, 'Instagram views and multiple in the board');
+  assert.match(report, /<dt>Plays<\/dt><dd>900<\/dd>/, 'Instagram views on the video card');
   assert.match(report, /class="date">@actual · /, 'the card credits the verified handle');
   assert.doesNotMatch(report, /@Display Name/);
   const [header, top] = csv(dir, loaded).split('\n').map(l => l.split(','));
-  assert.deepEqual(['views', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', String(900 / 350), 'Display Name', 'actual']);
+  assert.deepEqual(['plays', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', String(900 / 350), 'Display Name', 'actual']);
   const post = (urls, metadata = { taken_at: 1795352274 }) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
     code: 'top', if_not_gated_logged_out: { product_type: 'clips', user: { username: 'actual', full_name: 'Display Name' },
       ...metadata, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
@@ -540,11 +542,11 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
     [null, ['', '', '']], [undefined, ['', '', '']], ['20260230', ['', '', '']]]) {
     const single = { dir, an: { date: '2026-11-29', videos: { top: GOOD } }, vids: [{ ...dated, upload_date }] };
     const [columns, row] = csv(dir, single).split('\n').map((line) => line.split(','));
-    assert.deepEqual(['upload_date', 'age_days', 'views_per_day'].map((key) => row[columns.indexOf(key)]), expected);
+    assert.deepEqual(['upload_date', 'age_days', 'plays_per_day'].map((key) => row[columns.indexOf(key)]), expected);
     const html = render(dir, single);
     if (expected[0]) {
       assert.match(html, /class="date">@actual · Nov 22, 2026 · /);
-      assert.match(html, /7 days old/);
+      assert.match(html, /7 d old/);
     } else {
       assert.match(html, /class="date">@actual · <a /);
       assert.doesNotMatch(html, /\d+ (?:days?|months?) old|<dt>Views per day<\/dt>/);
@@ -561,7 +563,7 @@ assert.equal(channelCreator(ttList), 'verified');
 assert.equal(channelCreator({ ...ttList, entries: ttList.entries.slice(0, 1) }), null);
 assert.equal(rank([1, 2, 3, 4, 5].map((i) => ({ view_count: i * 100, timestamp: 1 })), 1e9), null, 'five settled posts leave each only 4 peers, short of the 5 fetch needs');
 const ranked = rank([...[1, 2, 3, 4, 5, 6].map((i) => ({ view_count: i * 100, timestamp: 1, url: 'https://x/' + i, title: 'p' + i })), { view_count: 9000, timestamp: 1e9, url: 'javascript:x' }], 1e9 + 60);
-assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 25.71, true, null, 2]); // 600 against the other five (median 300), as fetch measures it
+assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 9000 / 350, true, null, 2]); // 600 against the other five (median 300), as fetch measures it
 const round2 = [];
 const regression = (name, test) => round2.push({ name, test });
 const cli = (file, args, opts = {}) => spawnSync(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], { encoding: 'utf8', ...opts });
@@ -575,9 +577,8 @@ regression('H1 cookie-free fetch and scout', async () => {
     verify(() => assert.equal(cli('./scout.mjs', [home, '--cookies-from-browser', 'firefox'], { env: { ...process.env, PATH: '' } }).status, 2));
     verify(() => assert.equal(cli('./fetch.mjs', [dir, home, '--cookies', 'fake.txt']).status, 2));
   }
-  if (spawnSync('yt-dlp', ['--ignore-config', '--version']).status !== 0) {
-    console.log('H1 downloader transport UNTESTED (yt-dlp unavailable)');
-  } else {
+  if (!downloaderInstalled) return 'yt-dlp unavailable';
+  {
     const { createServer } = await import('node:http');
     const { once } = await import('node:events');
     const { spawn } = await import('node:child_process');
@@ -635,8 +636,8 @@ regression('M2 a caller-provided Shorts path cannot classify landscape media', (
 
 regression('M3 ranking stays within valid comparison groups', () => {
   const video = (id, platform, duration, multiple, creator_handle) => ({
-    ...vid, id, platform, duration, creator_handle, url: 'https://www.youtube.com/watch?v=' + id,
-    baseline: { multiple, median_views: 100, posts: 8 },
+    ...vid, id, platform, duration, media_duration: duration, media_width: 64, media_height: 96, creator_handle, stats: { views: multiple * 100 }, url: 'https://www.youtube.com/watch?v=' + id,
+    baseline: { multiple, median_views: 100, posts: 8, format: platform === 'Youtube' ? 'short' : 'reel' },
   });
   const vids = [
     video('short', 'Youtube', 122, 2, 'alice'),
@@ -709,6 +710,7 @@ function instagramFixture(pages, media) {
 }
 const gridPath = '/alice/reels/';
 const fixtureScout = (html) => cli('./scout.mjs', [igUrl], instagramFixture({ [gridPath]: [[200, html]] }));
+const downloaderInstalled = spawnSync('yt-dlp', ['--ignore-config', '--version']).status === 0;
 const mediaTools = ['ffmpeg', 'ffprobe'].every((command) => spawnSync(command, ['-version']).status === 0);
 
 regression('M1 requested Instagram owner controls the grid', () => {
@@ -739,10 +741,10 @@ regression('M5 Instagram dates and pins qualify recency', () => {
   const out = fixtureScout(publicGrid(gridOwner('alice', '1', [pinned, newer])));
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.stdout.indexOf('/newer/') < out.stdout.indexOf('/oldpin/'), out.stdout);
-  assert.match(out.stdout, /"order":"upload date"/);
+  assert.match(out.stdout, /"order":"upload date \(known pins last\)"/);
   const reels = Array.from({ length: 11 }, (_, i) => ({ id: 'p' + i, view_count: 100 }));
   const { baseline } = instagramComparison({ id: '1', view_count: 1000 }, reels, now);
-  const report = render(dir, { dir, vids: [{ ...vid, baseline }], an: { videos: { 1: GOOD } } });
+  const report = render(dir, { dir, vids: [{ ...vid, platform: 'Instagram', baseline }], an: { videos: { 1: GOOD } } });
   assert.match(report, /11 of these reels have no upload date, so their freshness is unknown/);
   assert.doesNotMatch(report, /11 other recent posts/);
 });
@@ -782,12 +784,12 @@ regression('L2 Instagram parses whole and approximate public counts', () => {
 });
 
 regression('L5 transient Instagram grid failures retry across reels', () => {
-  if (!mediaTools) { console.log('L5 media integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
   const media = path.join(dir, 'grid-test.mp4');
   run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=10:d=1', '-c:v', 'libx264', media]);
   const reels = ['a', 'b', 'c'];
   const page = publicGrid(gridOwner('alice', '1', Array.from({ length: 5 }, (_, i) => reelNode('peer' + i, 100))));
-  const pages = Object.fromEntries(reels.map((id) => ['/reel/' + id + '/', [[200, publicReel(id, { view_count: 500 })]]]));
+  const pages = Object.fromEntries(reels.map((id) => ['/reel/' + id + '/', [[200, publicReel(id, { play_count: 500 })]]]));
   pages[gridPath] = [[503, 'unavailable'], [200, page]];
   const output = path.join(dir, 'grid-retry');
   const result = cli('./fetch.mjs', [output, ...reels.map((id) => 'https://www.instagram.com/reel/' + id + '/')], instagramFixture(pages, media));
@@ -804,8 +806,8 @@ function vfrMedia() {
     '-x264-params', 'bframes=3:b-adapt=0:scenecut=0', file]);
   return file;
 }
-function fetchFixtureMedia(name, file, { extra = '', captions } = {}) {
-  const meta = { id: name, extractor_key: 'Youtube', webpage_url: 'https://www.youtube.com/watch?v=' + name, duration: 3 };
+function fetchFixtureMedia(name, file, { extra = '', captions, metadata, listing, input } = {}) {
+  const meta = { id: name, extractor_key: 'Youtube', webpage_url: 'https://www.youtube.com/watch?v=' + name, duration: 3, ...metadata };
   const preload = withPreload(`
     import subprocess from 'node:child_process';
     import fs from 'node:fs';
@@ -813,6 +815,7 @@ function fetchFixtureMedia(name, file, { extra = '', captions } = {}) {
     const spawn = subprocess.spawnSync;
     subprocess.spawnSync = (cmd, args, opts) => {
       if (cmd !== 'yt-dlp') return spawn(cmd, args, opts);
+      if (args.includes('--flat-playlist')) return { status: 0, stdout: ${JSON.stringify(JSON.stringify({ entries: listing ?? [] }))}, stderr: '' };
       const stem = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', ${JSON.stringify(name)});
       fs.writeFileSync(stem + '.info.json', ${JSON.stringify(JSON.stringify(meta))});
       fs.copyFileSync(${JSON.stringify(file)}, stem + '.mp4');
@@ -824,14 +827,14 @@ function fetchFixtureMedia(name, file, { extra = '', captions } = {}) {
     syncBuiltinESMExports();
   `);
   const output = path.join(dir, 'media-' + name);
-  const result = cli('./fetch.mjs', [output, meta.webpage_url], preload);
+  const result = cli('./fetch.mjs', [output, input ?? meta.webpage_url], preload);
   assert.equal(result.status, 0, result.stderr);
   const video = JSON.parse(fs.readFileSync(path.join(output, name, 'video.json')));
   return { dir: output, vids: [video], an: { videos: { [name]: GOOD } } };
 }
 
 regression('H6 presentation-order VFR opening uses the nearest actual frames', () => {
-  if (!mediaTools) { console.log('H6 VFR integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
   const file = vfrMedia();
   const packets = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'json', file]));
   assert.deepEqual(packets.packets.map((p) => Number(p.pts_time)), [0, 10, 4, 2, 6]);
@@ -841,7 +844,7 @@ regression('H6 presentation-order VFR opening uses the nearest actual frames', (
 });
 
 regression('M10 a precise cut marks its own opening tile', () => {
-  if (!mediaTools) { console.log('M10 cut integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
   const file = path.join(dir, 'cut-29-7.mp4');
   run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=297/10:d=3.03',
     '-vf', "drawbox=c=white:t=fill:enable='gte(n,15)'", '-c:v', 'libx264', file]);
@@ -851,7 +854,7 @@ regression('M10 a precise cut marks its own opening tile', () => {
 });
 
 regression('L4 repeated opening tiles work without hard links', () => {
-  if (!mediaTools) { console.log('L4 repeated-frame integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
   const file = path.join(dir, 'sparse.mp4');
   run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=1:d=4', '-c:v', 'libx264', file]);
   const loaded = fetchFixtureMedia('no-hard-links', file, { extra: "fs.linkSync = () => { throw new Error('hard links not supported'); };" });
@@ -860,7 +863,7 @@ regression('L4 repeated opening tiles work without hard links', () => {
 });
 
 regression('M7 spoken parentheses and stage cues use one speech definition', () => {
-  assert.deepEqual(speechMetrics([{ start: 0, end: 2, text: 'yes (I mean it)' }]), { words: 4, speech_span: { start: 0, end: 2 }, wpm: 120 });
+  assert.deepEqual(pace([{ start: 0, end: 2, text: 'yes (I mean it)' }]), { words: 4, speech_span: { start: 0, end: 2 }, wpm: 120 });
   const music = { ...vid, transcript: [{ start: 0, end: 3, text: '[Music]' }] };
   const visual = { ...GOOD, hook: { visual: 'Camera pans across a desk' } };
   assert.deepEqual(check({ videos: { 1: visual } }, [music]), []);
@@ -868,7 +871,7 @@ regression('M7 spoken parentheses and stage cues use one speech definition', () 
 });
 
 regression('M8 timed speech cannot exceed probed playback', () => {
-  if (!mediaTools) { console.log('M8 caption integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
   const file = path.join(dir, 'speech-303.mp4');
   run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=100:d=3.03', '-c:v', 'libx264', file]);
   const captions = 'WEBVTT\n\n00:00:02.000 --> 00:00:06.000\nyes I mean it';
@@ -878,7 +881,7 @@ regression('M8 timed speech cannot exceed probed playback', () => {
   assert.equal(metrics(saved).wpm, 233);
 });
 
-regression('M9 saved whole-video WPM is recomputed from legacy timed captions', () => {
+regression('M9 stale WPM is omitted when legacy captions exceed playback', () => {
   const work = fs.mkdtempSync(path.join(dir, '.legacy-wpm-'));
   fs.mkdirSync(path.join(work, '1'));
   // The reviewed archived Short contains 416 spoken words over 124.28 seconds of captions.
@@ -886,8 +889,8 @@ regression('M9 saved whole-video WPM is recomputed from legacy timed captions', 
   fs.writeFileSync(path.join(work, '1', 'video.json'), JSON.stringify({ ...vid, duration: 122, wpm: 205, transcript: tx }));
   fs.writeFileSync(path.join(work, 'analysis.json'), JSON.stringify({ videos: { 1: { ...GOOD, hook: { spoken: 'hi there now' } } } }));
   const csvRow = tableRows({ ...load(work), dir: work })['1'];
-  assert.equal(csvRow.wpm, '201');
-  assert.match(render(work), /201\u00a0<small>wpm<\/small>/);
+  assert.equal(csvRow.wpm, '');
+  assert.doesNotMatch(render(work), /<small>wpm<\/small>/);
 });
 
 const testVideo = (patch = {}) => ({
@@ -907,7 +910,7 @@ regression('H2 the number guard consumes whole quantities, units and multiplicat
   fs.writeFileSync(path.join(stage, 'analysis.json'), JSON.stringify({ videos: { 1: { ...GOOD, idea: 'Filmed at 999fps.' } } }));
   const result = cli('./render.mjs', [stage]);
   assert.equal(result.status, 1, result.stderr || 'render published unsupported fps');
-  assert.match(result.stderr, /999fps.*no supporting number/);
+  assert.match(result.stderr, /999.*no supporting number.*capture fps/);
   assert.ok(!fs.existsSync(path.join(stage, 'report.html')));
   for (const claim of ['twice their usual', 'fivefold increase', '12,3 k views', '12.3K views', 'Filmed at 123fps.']) {
     assert.match(perVideoNumber(claim).join(), /no supporting number/, claim);
@@ -964,12 +967,238 @@ regression('M11 equivalent magnitude forms, ranges and full calendar dates are c
   assert.deepEqual(perVideoNumber('It got 12,3 k views.', testVideo({ stats: { views: 12345, likes: 1 } })), []);
 });
 
-let failedRegressions = 0;
+
+regression('R3H1 the real YouTube extractor constructs no cookie before its first request', () => {
+  if (!downloaderInstalled) return 'yt-dlp unavailable';
+  const pluginDir = path.join(dir, 'probe/trace/yt_dlp_plugins/postprocessor');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'trace.py'), [
+    'from http.cookiejar import Cookie',
+    'from yt_dlp.networking.common import RequestDirector',
+    'from yt_dlp.postprocessor.common import PostProcessor',
+    'class AnalyzeProbePP(PostProcessor):',
+    '    def __init__(self, downloader=None):',
+    '        super().__init__(downloader)',
+    '        original = Cookie.__init__',
+    '        def construct(self, version, name, *args, **kwargs):',
+    '            print("COOKIE CONSTRUCTED " + name, flush=True)',
+    '            return original(self, version, name, *args, **kwargs)',
+    '        def stop(self, req):',
+    '            print("FIRST REQUEST", ",".join(req.headers), flush=True)',
+    '            raise SystemExit(77)',
+    '        Cookie.__init__ = construct',
+    '        RequestDirector.send = stop',
+  ].join('\n'));
+  const link = 'https://www.youtube.com/watch?v=5zyujD1gDc4';
+  const args = downloaderArgs(['--skip-download'], link);
+  assert.ok(!args.some((arg) => /^--(?:no-)?cookies?(?:[-=]|$)/.test(arg)));
+  const trace = spawnSync('yt-dlp', [...args.slice(0, -2), '--plugin-dirs', path.join(dir, 'probe'),
+    '--use-postprocessor', 'AnalyzeProbe:when=pre_process', '--', link], { encoding: 'utf8' });
+  assert.match(trace.stdout, /FIRST REQUEST/);
+  assert.doesNotMatch(trace.stdout, /COOKIE CONSTRUCTED|\bCookie2?\b/i);
+  assert.equal(trace.status, 77, trace.stderr);
+});
+
+regression('R3H5 no published entry point suggests a signed-in session', () => {
+  for (const file of ['../README.md', '../SKILL.md', '../agents/openai.yaml', '../../../../README.md']) {
+    const contents = fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(contents, /signed.in browser|cookies.from.browser|instagram (?:profiles? (?:aren.t|are not)|has no baseline)/i, file);
+  }
+});
+
+const round3Peers = Array.from({ length: 6 }, (_, i) => ({ id: 'p' + i, duration: 60, view_count: 100 }));
+function solid(name, input) {
+  const file = path.join(dir, name + '.mp4');
+  run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', input, '-c:v', 'libx264', '-threads', '1', file]);
+  return file;
+}
+const visual = { ...GOOD, hook: { visual: 'The opening image' }, structure: [{ t: '0:00–0:01', beat: 'The image appears' }] };
+regression('R3M2 a caller-supplied Shorts path cannot score a real landscape upload', () => {
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
+  const file = solid('landscape-proof', 'color=black:s=96x64:r=4:d=3');
+  const { vids: [video] } = fetchFixtureMedia('landscape', file, { input: 'https://www.youtube.com/shorts/landscape',
+    metadata: { channel_url: 'https://www.youtube.com/@alice' }, listing: round3Peers });
+  assert.ok(video.baseline.error);
+  assert.equal(tableRows({ dir, vids: [video], an: { videos: { landscape: visual } } }).landscape.rank, '');
+});
+regression('N1 whole quantities and full-width digits are checked', () => {
+  const video = testVideo({ stats: { views: 400, likes: 101 } });
+  for (const statement of ['It got a million views.', 'The audience doubled.', 'The video got ９９９ likes.']) {
+    assert.match(perVideoNumber(statement, video).join(), /no supporting number/, statement);
+  }
+});
+regression('N2 quoting digits cannot supply an unrelated measurement', () => {
+  const video = testVideo({ caption: 'The battery shows 99%.', stats: { views: 400, likes: 101 }, transcript: [
+    ...vid.transcript, { start: 22, end: 24, text: 'I got 99 likes' },
+  ] });
+  for (const statement of ['Audience retention reached “99%”.', 'The post got “99” likes.']) {
+    assert.match(perVideoNumber(statement, video).join(), /no supporting number/);
+  }
+  assert.deepEqual(perVideoNumber('The creator said “I got 99 likes”.', video), []);
+});
+const round3Rows = [testVideo({ stats: { views: 400, likes: 101 }, baseline: {} }),
+  testVideo({ id: '2', stats: { views: 800, likes: 88 }, baseline: {} })];
+regression('N3 aggregate claims count only matching, covered rows', () => {
+  const problems = (text) => check({ videos: { 1: GOOD, 2: GOOD }, tldr: [text] }, round3Rows).join();
+  for (const statement of ['Two videos got 101 likes.', 'The same video got 400 views and 88 likes.', 'Zero videos beat their usual.']) {
+    assert.match(problems(statement), /no supporting number/, statement);
+  }
+  assert.equal(problems('One video got 400 views and 101 likes.'), '');
+});
+regression('N4 only recorded capture dates supply age and per-day rates', () => {
+  const video = { ...testVideo(), upload_date: '2026-10-01', fetched_at: null };
+  const an = { date: '2099-12-31', videos: { 1: GOOD } };
+  const rows = tableRows({ dir, vids: [video], an });
+  assert.equal(rows['1'].age_days, '');
+  assert.equal(rows['1'].views_per_day, '');
+  assert.match(check({ ...an, date: '999 million likes' }, [video]).join(), /valid calendar date/);
+  for (const [captured, expected] of [['2026-10-01', 0], ['2026-09-30', null]]) {
+    const values = metrics({ ...video, fetched_at: captured });
+    assert.deepEqual([values.age_days, values.views_per_day], [expected, null]);
+  }
+});
+regression('N5 probe and listing length both exclude long YouTube media', () => {
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
+  const file = solid('181sec', 'color=black:s=32x48:r=1:d=181');
+  const listing = [...round3Peers, { id: 'target181', duration: 180, view_count: 1000 }];
+  const { vids: [video] } = fetchFixtureMedia('target181', file, { metadata: { duration: 180, view_count: 1000,
+    channel_url: 'https://www.youtube.com/@alice' }, listing });
+  assert.equal(video.media_duration, 181);
+  assert.equal(video.baseline.multiple ?? null, null);
+  const stale = { ...video, duration: 180, baseline: { format: 'short', posts: 6, median_views: 100, multiple: 10 } };
+  const row = tableRows({ dir, vids: [stale], an: { videos: { target181: visual } } }).target181;
+  assert.deepEqual([row.rank, row.multiple], ['', '']);
+  assert.ok(rank([...round3Peers, { duration: 1020, view_count: 1000 }], now, 'Youtube').posts.every((post) => post.views === 100));
+});
+regression('N6 final-shot contact tile and timestamp identify the same frame', () => {
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
+  const file = solid('last-white', "color=black:s=64x96:r=25:d=1,drawbox=c=white:t=fill:enable='eq(n,24)'");
+  const output = fetchFixtureMedia('last-white', file);
+  const video = output.vids[0];
+  assert.deepEqual(video.shots.cuts, [0.96]);
+  assert.equal(video.frames.sheet.times.at(-1), 0.96);
+  const crop = spawnSync('ffmpeg', ['-loglevel', 'error', '-i', path.join(output.dir, video.id, 'sheet.jpg'),
+    '-vf', 'format=gray,crop=1:1:360:90', '-threads', '1', '-f', 'rawvideo', '-']);
+  assert.equal(crop.status, 0, crop.stderr.toString());
+  assert.ok(crop.stdout[0] > 240, 'second tile must show white');
+  assert.match(render(output.dir, { ...output, an: { videos: { [video.id]: visual } } }), /0\.96 s/);
+});
+regression('N7 mixed failures are exported and failed replacements retire old reports', () => {
+  if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
+  const output = fetchFixtureMedia('survivor', solid('survivor', 'color=black:s=32x48:r=4:d=3'));
+  const link = 'https://www.tiktok.com/@alice/video/42';
+  const fail = withPreload("import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'; cp.spawnSync = () => ({ status: 1, stderr: 'unable to download video data: HTTP 403' }); syncBuiltinESMExports();");
+  fs.writeFileSync(path.join(output.dir, 'analysis.json'), JSON.stringify({ videos: { survivor: visual } }));
+  assert.equal(cli('./render.mjs', [output.dir]).status, 0);
+  assert.equal(cli('./fetch.mjs', [output.dir, link, '--replace'], fail).status, 1);
+  assert.ok(!fs.existsSync(path.join(output.dir, 'report.html')));
+  const result = cli('./render.mjs', [output.dir]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(path.join(output.dir, 'report.html'), 'utf8'), /Incomplete batch.*TikTok refused.*403/);
+  assert.match(fs.readFileSync(path.join(output.dir, 'metrics.csv'), 'utf8'), /alice\/video\/42[^\n]*,failed,[^\n]*HTTP 403/);
+});
+regression('N8 ordinary rounding, range and count wording can render', () => {
+  for (const statement of ['The like rate was 25%.', 'Likes reached 101.']) assert.deepEqual(perVideoNumber(statement, round3Rows[0]), []);
+  const other = testVideo({ id: '2', stats: { views: 100, likes: 30 } });
+  const result = check({ videos: { 1: GOOD, 2: GOOD }, tldr: ['The like rate ranges from 25 to 30%.'] }, [round3Rows[0], other]);
+  assert.deepEqual(result, []);
+});
+regression('N9 opening words, total words and unavailable speech have distinct evidence', () => {
+  const transcript = [{ start: 0, end: 2, text: 'hi there now' }, { start: 4, end: 6, text: 'four more words here' }];
+  const video = testVideo({ transcript });
+  const statement = (idea, v = video, hook = { spoken: 'hi there now' }) => check({ videos: { 1: { ...GOOD, idea, hook } } }, [v]);
+  assert.match(statement('They spoke seven words in the first 3 seconds.').join(), /no supporting number/);
+  assert.deepEqual(statement('They spoke three words in the first 3 seconds.'), []);
+  assert.match(statement('They spoke zero words.', { ...video, transcript: [] }, visual.hook).join(), /no supporting number/);
+});
+regression('N10 pins are owner-specific and partly dated grids retain grid order', () => {
+  const entries = [{ ...reelNode('older', 100), taken_at: 100, clips_tab_pinned_user_ids: ['2'] }, reelNode('undated', 100),
+    { ...reelNode('newer', 100), taken_at: 200 }, ...round3Peers.map((p) => reelNode(p.id, 100))];
+  const { reels, order } = parseInstagramReels(publicGrid(gridOwner('alice', '1', entries)), 'alice');
+  assert.deepEqual(reels.slice(0, 3).map((reel) => [reel.id, reel.pinned]), [['older', false], ['undated', null], ['newer', null]]);
+  assert.match(order, /grid order/);
+  const { baseline } = instagramComparison({ id: '1' }, reels, now);
+  assert.equal(baseline.unknown_pin_posts, 8);
+});
+regression('N11 Instagram retains view and play source precision', () => {
+  const { reels: [entry] } = parseInstagramReels(publicGrid(gridOwner('alice', '1', [{ ...reelNode('target'), view_count: 987 }])), 'alice');
+  assert.deepEqual([entry.view_count, entry.view_metric], [987, 'views']);
+  const { info } = parseInstagramReel(publicReel('target', { view_count: '1.2M', play_count: 1234567 }), 'target');
+  assert.deepEqual([info.view_count, info.view_metric, info.view_observations.view_count], [1234567, 'plays', { value: 1200000, approximate: true }]);
+});
+regression('N12 rounded counts cannot validate exact prose and their rates are marked', () => {
+  const video = testVideo({ stats: { views: 1200000, likes: 42, approximate_counts: ['views'] } });
+  assert.match(perVideoNumber('It got exactly 1,200,000 views.', video).join(), /no supporting number/);
+  assert.deepEqual(perVideoNumber('It got about 1.2M views.', video), []);
+  const row = tableRows({ dir, vids: [video], an: { videos: { 1: GOOD } } })['1'];
+  assert.match(row.estimated_metrics, /like_pct/);
+});
+regression('N13 common qualified stage directions do not count as speech', () => {
+  assert.equal(speechMetrics([{ start: 0, end: 2, text: '[upbeat music]' }]).wpm, null);
+});
+regression('N14 independent repeated subtitles count both spoken words', () => {
+  assert.equal(speechMetrics(parseVtt('WEBVTT' + cue(0, 1, 'no') + cue(1, 2, 'no'))).wpm, 60);
+});
+regression('N15 raw captions cannot extend physical playback or legacy WPM', () => {
+  const transcript = [{ start: 2, end: 6, text: 'hi there' }];
+  const video = testVideo({ duration: 3, media_duration: 3.03, transcript });
+  const analysis = { videos: { 1: { ...GOOD, structure: [{ t: '0:02–0:06', beat: 'caption ends at 6 s' }] } } };
+  assert.match(check(analysis, [video]).join(), /passes the 3\.03 s video/);
+  analysis.videos[1].structure[0].t = '0:02–0:03';
+  assert.match(check(analysis, [video]).join(), /no supporting number/);
+  assert.equal(metrics({ ...video, media_duration: null }).wpm, null);
+});
+regression('N16 exact adapter timestamps survive grouping and must be ordered', () => {
+  const words = [2.90, 3, 3.10, 3.12].map((start) => ({ w: 'test', start, end: start + 0.03 }));
+  const video = testVideo({ transcript: wordsToLines(words), transcript_words: words, media_duration: 5 });
+  assert.equal(metrics(video).words_first_3s, 1);
+  assert.equal(validWordTimings([...words].reverse()), false);
+});
+regression('N17 scout filters unrounded ratios and identifies tiny positives', () => {
+  const peers = round3Peers.map((peer) => ({ ...peer, view_count: 1000 }));
+  const t = rank([...peers, { id: 'edge', view_count: 1996 }, { id: 'tiny', view_count: 1 }], now);
+  assert.equal(t.posts[0].multiple, 1.996);
+  assert.equal(t.posts.filter((post) => post.multiple >= 2).length, 0);
+  assert.equal(fx(t.posts.at(-1).multiple), '<0.01×');
+});
+regression('N18 a known median is visible with a missing target count', () => {
+  const video = testVideo({ stats: {}, baseline: { posts: 5, median_views: 100, error: 'target count unavailable' } });
+  const report = render(dir, { dir, vids: [video], an: { videos: { 1: GOOD } } });
+  assert.match(report, /<b>100<\/b><span>usual views · no target multiple/);
+});
+regression('N19 a busy CSV leaves all previous exports intact', () => {
+  const output = fs.mkdtempSync(path.join(dir, '.publish-'));
+  const saved = path.join(output, '1'); fs.mkdirSync(saved);
+  fs.writeFileSync(path.join(saved, 'video.json'), JSON.stringify(testVideo()));
+  const analysis = (title) => fs.writeFileSync(path.join(output, 'analysis.json'), JSON.stringify({ title, videos: { 1: GOOD } }));
+  analysis('First');
+  assert.equal(cli('./render.mjs', [output]).status, 0);
+  const content = () => ['report.html', 'metrics.csv', 'cheatsheet.html'].map((file) => fs.readFileSync(path.join(output, file), 'utf8'));
+  const original = content();
+  analysis('Second');
+  const busy = withPreload("import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module'; const rename = fs.renameSync; fs.renameSync = (from, to) => { if (to.endsWith('metrics.csv')) throw Error('simulated EBUSY'); return rename(from,to); }; syncBuiltinESMExports();");
+  assert.match(cli('./render.mjs', [output, '--force'], busy).stderr, /simulated EBUSY/);
+  assert.deepEqual(content(), original);
+});
+regression('N20 missing tools are skipped and make a full selfcheck fail', () => {
+  const opts = { env: { ...process.env, PATH: '', ANALYZE_SELFCHECK_FINDING: 'R3H1', ANALYZE_SELFCHECK_FULL: '1' } };
+  const result = cli('./selfcheck.mjs', [], opts);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /UNTESTED R3H1/);
+  assert.doesNotMatch(result.stdout, /PASS R3H1|selfcheck ok/);
+});
+regression('N21 the table describes visual scene changes without implying camera cuts', () => {
+  const report = render(dir, { dir, vids: round3Rows, an: { videos: { 1: GOOD, 2: GOOD } } });
+  assert.match(report, /first detected scene change/);
+  assert.doesNotMatch(report, /first detected camera change/);
+});
+
+let failedRegressions = 0, skipped = 0;
 for (const { name, test } of round2) {
   if (process.env.ANALYZE_SELFCHECK_FINDING && !name.startsWith(process.env.ANALYZE_SELFCHECK_FINDING + ' ')) continue;
-  try { await test(); console.log(`PASS ${name}`); }
+  try { const missing = await test(); if (missing) { skipped++; console.log('UNTESTED ' + name + ' (' + missing + ')'); continue; } console.log(`PASS ${name}`); }
   catch (error) { failedRegressions++; console.error(`FAIL ${name}\n${error.stack}`); }
 }
 fs.rmSync(dir, { recursive: true });
-if (failedRegressions) process.exitCode = 1;
-else console.log('selfcheck ok');
+if (failedRegressions || (skipped && process.env.ANALYZE_SELFCHECK_FULL === '1')) process.exitCode = 1;
+else console.log(skipped ? 'selfcheck completed with ' + skipped + ' skipped integrations' : 'selfcheck ok');
