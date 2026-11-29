@@ -90,9 +90,13 @@ export function speechMetrics(transcript, mediaDuration) {
 const ptsSeconds = (time, start) => +(time - start).toFixed(6);
 
 function probeMedia(mp4) {
-  const { format } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_entries', 'format=start_time,duration', '-of', 'json', mp4]));
+  const { format, streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'format=start_time,duration:stream=avg_frame_rate', '-of', 'json', mp4]));
+  const [frames, seconds] = streams?.[0]?.avg_frame_rate?.split('/').map(Number) ?? [];
+  const averageFps = frames / seconds;
   const reported = Number(format.duration);
-  return { start: Number(format.start_time) || 0, duration: reported > 0 ? reported : null };
+  return { start: Number(format.start_time) || 0, duration: reported > 0 ? reported : null,
+    averageFps: Number.isFinite(averageFps) && averageFps > 0 ? averageFps : null };
 }
 
 function shotCuts(mp4, start) {
@@ -108,7 +112,10 @@ function shotCuts(mp4, start) {
 
 // Sheet times: the middle of every shot, plus one every 4 s inside long shots; at most 48, spread evenly
 // (past 48, some short shots get no frame; the report says so).
-export function sheetTimes(cuts, dur, max = 48) {
+export const SHEET_FRAME_LIMIT = 48;
+export const OPENING_WINDOW_SECONDS = 3;
+
+export function sheetTimes(cuts, dur, max = SHEET_FRAME_LIMIT) {
   const edges = [0, ...cuts, dur], t = [];
   for (let i = 0; i + 1 < edges.length; i++) {
     const [a, b] = [edges[i], edges[i + 1]], n = Math.max(1, Math.round((b - a) / 4));
@@ -119,7 +126,7 @@ export function sheetTimes(cuts, dur, max = 48) {
 
 export function nearestOpeningFrames(sourceTimes, duration) {
   const picked = [];
-  for (let target = 0; target < Math.min(duration, 3); target += 0.5) {
+  for (let target = 0; target < Math.min(duration, OPENING_WINDOW_SECONDS); target += 0.5) {
     let best = null, distance = Infinity;
     for (const [index, time] of sourceTimes.entries()) {
       if (!Number.isFinite(time)) continue;
@@ -132,7 +139,7 @@ export function nearestOpeningFrames(sourceTimes, duration) {
 }
 
 async function openingTimestamps(mp4, duration, start) {
-  const target = Math.ceil(Math.min(duration, 3) * 2) / 2 - 0.5;
+  const target = Math.ceil(Math.min(duration, OPENING_WINDOW_SECONDS) * 2) / 2 - 0.5;
   // Decode from the start. A packet-based read interval can stop on a future reference frame
   // before the earlier B-frames have been decoded and put in presentation order.
   const probe = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
@@ -455,7 +462,7 @@ async function build(url, dir, { keep, transcribe }, grids) {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: info.upload_date, duration: dur, media_duration: media.duration, caption: info.description || info.title,
+    upload_date: info.upload_date, duration: dur, media_duration: media.duration, media_average_fps: media.averageFps, caption: info.description || info.title,
     stats: { views, likes, comments, ...countEvidence, shares: info.repost_count, saves: info.save_count ?? null },
     // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
     rates: v ? { like_pct: pctOf(likes, v, 2), comment_pct: pctOf(comments, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,

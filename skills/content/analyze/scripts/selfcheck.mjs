@@ -884,6 +884,80 @@ regression('M9 saved whole-video WPM is recomputed from legacy timed captions', 
   assert.match(render(work), /201\u00a0<small>wpm<\/small>/);
 });
 
+const testVideo = (patch = {}) => ({
+  ...vid, id: '1', upload_date: '20251117', fetched_at: '2026-11-29',
+  stats: { views: 1234567, likes: 123, comments: 0 },
+  baseline: { multiple: 2.57, median_views: 480376, posts: 11 },
+  shots: { count: 2, cuts: [12], avg_len_s: 15 },
+  frames: { hook: { times: [0, 0.5, 1, 1.5, 2, 2.5], frames: 6 }, sheet: { times: [6, 21] } },
+  ...patch,
+});
+const perVideoNumber = (prose, video = testVideo()) => check({ videos: { [video.id]: { ...GOOD, idea: prose } } }, [video]);
+
+regression('H2 the number guard consumes whole quantities, units and multiplicatives', () => {
+  const stage = fs.mkdtempSync(path.join(dir, '.bad-fps-'));
+  fs.mkdirSync(path.join(stage, '1'));
+  fs.writeFileSync(path.join(stage, '1', 'video.json'), JSON.stringify(testVideo()));
+  fs.writeFileSync(path.join(stage, 'analysis.json'), JSON.stringify({ videos: { 1: { ...GOOD, idea: 'Filmed at 999fps.' } } }));
+  const result = cli('./render.mjs', [stage]);
+  assert.equal(result.status, 1, result.stderr || 'render published unsupported fps');
+  assert.match(result.stderr, /999fps.*no supporting number/);
+  assert.ok(!fs.existsSync(path.join(stage, 'report.html')));
+  for (const claim of ['twice their usual', 'fivefold increase', '12,3 k views', '12.3K views', 'Filmed at 123fps.']) {
+    assert.match(perVideoNumber(claim).join(), /no supporting number/, claim);
+  }
+  assert.deepEqual(perVideoNumber('It got five times their usual views.', testVideo({ baseline: { multiple: 5, median_views: 246913.4, posts: 11 } })), []);
+  assert.deepEqual(perVideoNumber('The playback rate averaged 29.97 fps.', testVideo({ media_average_fps: 30000 / 1001 })), []);
+});
+
+regression('H3 target, peer, cited-video, timing and rate evidence cannot be interchanged', () => {
+  const rates = testVideo({ stats: { views: 400, likes: 100 } });
+  assert.match(perVideoNumber('Viewer retention reached 25%', rates).join(), /no supporting number/);
+  assert.deepEqual(perVideoNumber('The like rate reached 25%', rates), []);
+  assert.match(perVideoNumber('They got 480,376 views').join(), /no supporting number/);
+  assert.deepEqual(perVideoNumber('Their usual was 480,376 views.'), []);
+  assert.match(perVideoNumber('The first cut is at 0.5 s').join(), /no supporting number/);
+  assert.deepEqual(perVideoNumber('The first cut is at 12 s'), []);
+  const alice = testVideo({ creator_handle: 'alice' });
+  const other = testVideo({ id: '2', creator_handle: 'bob', stats: { views: 7777, likes: 456 } });
+  const analysis = { videos: { 1: GOOD, 2: GOOD }, batch: { patterns: [{ title: 'Opening', detail: 'The post got 456 likes', videos: ['1'] }] } };
+  assert.match(check(analysis, [testVideo(), other]).join(), /batch\.patterns\.0\.detail.*456.*no supporting number/);
+  analysis.batch.patterns[0].videos = ['2'];
+  assert.deepEqual(check(analysis, [alice, other]), []);
+  const claims = { ...analysis, tldr: ['@alice got 456 likes, while @bob got 123 likes.'] };
+  assert.equal(check(claims, [alice, other]).filter((p) => p.startsWith('tldr')).length, 2);
+  claims.tldr = ['@alice got 123 likes, while @bob got 456 likes.'];
+  assert.deepEqual(check(claims, [alice, other]), []);
+  assert.deepEqual(check({ ...analysis, tldr: ['They got 1,242,344 views combined.'] }, [alice, other]), []);
+  assert.deepEqual(perVideoNumber('The like rate ranged from 25% to 25%.', rates), []);
+});
+
+regression('H4 saved caption lengths, attributed quotations, HTTP statuses and opening windows support prose', () => {
+  const tx = (length) => [vid.transcript[0], { start: 15, end: 16, text: 'I got 997 likes' }, ...Array(length - 2).fill(vid.transcript[1])];
+  const vids = [testVideo({ transcript: tx(64), transcript_note: 'YouTube subtitle request returned HTTP 429' }),
+    testVideo({ id: '2', transcript: tx(101) })];
+  const analysis = { tldr: ['The videos have 64 and 101 caption lines.'], videos: {
+    1: { ...GOOD, idea: 'The creator says “I got 997 likes”. The caption request returned HTTP 429. The interface appears within the first 3 seconds.' },
+    2: GOOD,
+  } };
+  assert.deepEqual(check(analysis, vids), []);
+  assert.match(perVideoNumber('The post got 997 likes.', vids[0]).join(), /no supporting number/);
+  assert.match(perVideoNumber('The subtitle request returned HTTP 429.', vids[1]).join(), /no supporting number/);
+  assert.match(perVideoNumber('The creator says “I got 998 likes”.', vids[0]).join(), /no supporting number/);
+});
+
+regression('M11 equivalent magnitude forms, ranges and full calendar dates are checked as units', () => {
+  const other = testVideo({ id: '2', stats: { views: 1320000, likes: 42 } });
+  const an = { videos: { 1: GOOD, 2: GOOD }, tldr: ['The videos got 1.2–1.3M views.', 'The videos got 1.2 to 1.3 million views.'] };
+  assert.deepEqual(check(an, [testVideo(), other]), []);
+  for (const claim of ['The post got 1.2M views.', 'The post got 1.2 million views.', 'Uploaded November 17, 2025.', 'Uploaded 2025-11-17.']) {
+    assert.deepEqual(perVideoNumber(claim), [], claim);
+  }
+  assert.match(perVideoNumber('Uploaded January 29, 2025.').join(), /no supporting number/);
+  assert.match(perVideoNumber('Uploaded November 29, 2026.').join(), /no supporting number/, 'fetch date is not upload date');
+  assert.deepEqual(perVideoNumber('It got 12,3 k views.', testVideo({ stats: { views: 12345, likes: 1 } })), []);
+});
+
 let failedRegressions = 0;
 for (const { name, test } of round2) {
   if (process.env.ANALYZE_SELFCHECK_FINDING && !name.startsWith(process.env.ANALYZE_SELFCHECK_FINDING + ' ')) continue;
