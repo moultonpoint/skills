@@ -36,4 +36,4 @@ Use the absolute path to the `scripts` folder beside this file for `$S`.
 
 - With timed speech, put a contiguous opening excerpt in `hook.spoken`. Use at least three whole words when available from speech lines starting in the first ten seconds, or from the first three speech lines if speech starts later. Without timed speech, describe the opening in `hook.visual` or `hook.text_on_screen`.
 - Use ordered, non-overlapping `m:ss-m:ss` ranges within playback, rounding the end of the clip up to a whole second if needed.
-- Use digits with a supported measurement label such as `120 views`. The renderer rejects checked prose unless every figure in a sentence matches a labeled measurement from the same in-scope video. For a pattern, use the videos it cites. Omit figures the data cannot support.
+- The renderer checks numeric values in the written analysis against the run’s data. It accepts supported rounding and number words. It refuses unmatched numbers and names them in the error. Check each statement against the sources.
