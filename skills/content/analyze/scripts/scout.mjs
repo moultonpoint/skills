@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node scout.mjs <profile-url> [--cookies-from-browser browser]
+// node scout.mjs <profile-url>
 // Ranks a creator's 30 most recent posts against their own median views. Reads the channel list only: no downloads, no frames.
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
 import fs from 'node:fs';
@@ -37,21 +37,20 @@ export function rank(entries, nowSec) {
 
 const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };
 if (isMain()) {
-  const [url, flag, browser, ...extra] = process.argv.slice(2);
+  const [url, ...extra] = process.argv.slice(2);
   let list;
   try {
-    if (!url || extra.length || (flag && (flag !== '--cookies-from-browser' || !['chrome', 'firefox', 'safari', 'edge', 'brave'].includes(browser)))) throw new Error('usage: scout.mjs <profile-url> [--cookies-from-browser chrome|firefox|safari|edge|brave]');
+    if (!url || extra.length || url.startsWith('-')) throw new Error('usage: scout.mjs <profile-url>');
     list = profileList(url);
   } catch (e) { console.error(e.message); process.exit(2); }
   try {
     if (platform(list) === 'instagram.com') {
-      if (browser) throw new Error('Instagram scout reads the public grid without browser cookies');
       const { reels, creator_handle } = await instagramReels(list);
       console.log('url\tviews\tlikes\tcomments\tpinned');
       for (const p of reels) console.log([p.url, p.view_count ?? '', p.like_count ?? '', p.comment_count ?? '', p.pinned ? 'yes' : ''].join('\t'));
       console.log(JSON.stringify({ creator_handle, posts: reels.length }));
     } else {
-      const { entries, creator_handle } = channelListing(list, browser);
+      const { entries, creator_handle } = channelListing(list);
       const r = rank(entries, Date.now() / 1000);
       if (!r) throw new Error('fewer than 6 settled posts with view counts; try again or check the link');
       for (const p of r.posts) console.log(`${p.multiple.toFixed(2).padStart(6)}x\t${p.views}\t${p.date ?? '?'}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);

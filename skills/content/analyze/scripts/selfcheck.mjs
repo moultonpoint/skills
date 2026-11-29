@@ -275,8 +275,8 @@ const url = 'https://www.youtube.com/shorts/example';
 const script = path.join(dir, 'custom transcriber.mjs');
 fs.writeFileSync(script, `import fs from 'node:fs';
 fs.writeFileSync(process.argv[3], JSON.stringify({ words: [{ w: process.argv[2], start: 0, end: 1 }] }));`);
-assert.deepEqual(parseArgs([dir, url, '--keep', '--cookies-from-browser', 'chrome', '--transcribe', script, '--replace']),
-  { outDir: dir, urls: [url], opts: { keep: true, cookies: 'chrome', transcribe: script, replace: true } });
+assert.deepEqual(parseArgs([dir, url, '--keep', '--transcribe', script, '--replace']),
+  { outDir: dir, urls: [url], opts: { keep: true, transcribe: script, replace: true } });
 for (const args of [['--other'], ['--cookies-from-browser'], ['--transcribe', '--keep'], ['--cookies-from-browser', 'invalid'],
   ['--transcribe', dir], ['--transcribe', script + '.missing']]) assert.throws(() => parseArgs([dir, url, ...args]));
 assert.throws(() => parseArgs(['out%d', url]), /cannot contain %/);
@@ -287,15 +287,12 @@ for (const host of ['vm.tiktok.com', 'vt.tiktok.com', 'm.youtube.com', 'youtu.be
   assert.deepEqual(parseArgs([dir, `https://${host}/v`]).opts, {});
 assert.throws(() => downloaderArgs(['-J'], 'https://example.org/channel/shorts'), /supported HTTPS/);
 for (const options of [['--no-playlist'], ['--flat-playlist']]) {
-  const youtube = downloaderArgs(options, url);
-  assert.deepEqual(youtube, ['--ignore-config', '--js-runtimes', 'node', '--remote-components', 'ejs:github', ...options, '--', url]);
-  const short = 'https://vm.tiktok.com/test';
-  assert.deepEqual(downloaderArgs(options, short, 'chrome'), ['--ignore-config', ...options, '--cookies-from-browser', 'chrome', '--', short]);
-  for (const url of [short, 'https://www.tiktok.com/@profile']) {
-    const args = downloaderArgs(options, url);
+  for (const link of [url, 'https://vm.tiktok.com/test', 'https://www.tiktok.com/@profile', 'https://www.instagram.com/reel/id/']) {
+    const args = downloaderArgs(options, link);
     const root = args[args.indexOf('--plugin-dirs') + 1];
-    assert.deepEqual(args, ['--ignore-config', ...options, '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
-      '--plugin-dirs', root, '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process', '--', url]);
+    const youtube = link === url ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : [];
+    assert.deepEqual(args, ['--ignore-config', ...youtube, ...options, '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
+      '--downloader', 'native', '--plugin-dirs', root, '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process', '--', link]);
     assert.ok(fs.existsSync(path.join(root, 'analyze/yt_dlp_plugins/postprocessor/analyze_strict_cookies.py')));
   }
 }
@@ -566,5 +563,67 @@ assert.equal(channelCreator({ ...ttList, entries: ttList.entries.slice(0, 1) }),
 assert.equal(rank([1, 2, 3, 4, 5].map((i) => ({ view_count: i * 100, timestamp: 1 })), 1e9), null, 'five settled posts leave each only 4 peers, short of the 5 fetch needs');
 const ranked = rank([...[1, 2, 3, 4, 5, 6].map((i) => ({ view_count: i * 100, timestamp: 1, url: 'https://x/' + i, title: 'p' + i })), { view_count: 9000, timestamp: 1e9, url: 'javascript:x' }], 1e9 + 60);
 assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 25.71, true, null, 2]); // 600 against the other five (median 300), as fetch measures it
+const round2 = [];
+const regression = (name, test) => round2.push({ name, test });
+const cli = (file, args, opts = {}) => spawnSync(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], { encoding: 'utf8', ...opts });
+
+regression('H1 cookie-free fetch and scout', async () => {
+  const homes = ['https://www.instagram.com/alice/reels/', 'https://www.tiktok.com/@alice', 'https://www.youtube.com/@alice/shorts'];
+  const failures = [];
+  const verify = (fn) => { try { fn(); } catch (error) { failures.push(error.message); } };
+  for (const home of homes) {
+    verify(() => assert.throws(() => parseArgs([dir, home, '--cookies-from-browser', 'firefox']), /unknown option/));
+    verify(() => assert.equal(cli('./scout.mjs', [home, '--cookies-from-browser', 'firefox'], { env: { ...process.env, PATH: '' } }).status, 2));
+    verify(() => assert.equal(cli('./fetch.mjs', [dir, home, '--cookies', 'fake.txt']).status, 2));
+  }
+  if (spawnSync('yt-dlp', ['--ignore-config', '--version']).status !== 0) {
+    console.log('H1 downloader transport UNTESTED (yt-dlp unavailable)');
+  } else {
+    const { createServer } = await import('node:http');
+    const { once } = await import('node:events');
+    const { spawn } = await import('node:child_process');
+    const requests = [];
+    const server = createServer((req, res) => {
+      requests.push([req.url, req.headers.cookie, req.headers.authorization]);
+      if (req.url === '/public') res.writeHead(302, { Location: '/clip.mp4', 'Set-Cookie': 'synthetic_guest=1; Path=/' }).end();
+      else res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '3' }).end('xyz');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      for (const home of homes) {
+        requests.length = 0;
+        const args = downloaderArgs(['--simulate'], home);
+        const local = `http://127.0.0.1:${server.address().port}/public`;
+        const proc = spawn('yt-dlp', [...args.slice(0, -2), '--add-header', 'Cookie:synthetic_input=1',
+          '--add-header', 'Authorization:synthetic', '--', local]);
+        let stderr = '';
+        proc.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+        const [status] = await once(proc, 'close');
+        verify(() => assert.equal(status, 0, stderr));
+        verify(() => assert.ok(requests.some(([url]) => url === '/public') && requests.some(([url]) => url === '/clip.mp4')));
+        verify(() => assert.ok(requests.every(([, cookie, auth]) => !cookie && !auth), `${home} sent ${JSON.stringify(requests)}`));
+      }
+    } finally { server.close(); }
+  }
+  assert.deepEqual(failures, []);
+});
+
+regression('H5 installed instructions match the supported routes', () => {
+  const skill = fs.readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const routing = skill.split('\n').find((line) => line.startsWith('0. '));
+  assert.match(routing, /Instagram profile/);
+  assert.doesNotMatch(skill, /profiles aren't supported|has no baseline|doesn't check numbers|cookies-from-browser|signed-in browser/);
+  assert.match(skill, /Instagram public Reels grid/);
+  assert.match(skill, /unsupported numbers in prose/);
+});
+
+let failedRegressions = 0;
+for (const { name, test } of round2) {
+  if (process.env.ANALYZE_SELFCHECK_FINDING && !name.startsWith(process.env.ANALYZE_SELFCHECK_FINDING + ' ')) continue;
+  try { await test(); console.log(`PASS ${name}`); }
+  catch (error) { failedRegressions++; console.error(`FAIL ${name}\n${error.stack}`); }
+}
 fs.rmSync(dir, { recursive: true });
-console.log('selfcheck ok');
+if (failedRegressions) process.exitCode = 1;
+else console.log('selfcheck ok');

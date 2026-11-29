@@ -175,17 +175,17 @@ export function platform(url) {
   return u.hostname.match(supportedHost)[1];
 }
 
-const strictTikTokArgs = [
-  '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
+const strictTransportArgs = [
+  '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs', '--downloader', 'native',
   '--plugin-dirs', fileURLToPath(new URL('./yt-dlp-plugins/', import.meta.url)),
   '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process',
 ];
 
-export function downloaderArgs(options, url, cookies) {
+export function downloaderArgs(options, url) {
   const host = platform(url);
   const youtube = host === 'youtube.com' || host === 'youtu.be';
   return ['--ignore-config', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
-    ...options, ...(cookies ? ['--cookies-from-browser', cookies] : host === 'tiktok.com' ? strictTikTokArgs : []),
+    ...options, ...strictTransportArgs,
     '--', new URL(url).href];
 }
 
@@ -218,11 +218,11 @@ export function channelCreator(info) {
   return handles.size === 1 ? [...handles][0] : null;
 }
 
-export function channelListing(list, cookies) {
+export function channelListing(list) {
   let best = { entries: [], creator_handle: null };
   for (let i = 0; i < 2; i++) { // TikTok's list intermittently zeroes many counts; retry once and keep the fuller answer
     try {
-      const listing = JSON.parse(run('yt-dlp', downloaderArgs(['--flat-playlist', '--playlist-items', '1:30', '-J'], list, cookies)));
+      const listing = JSON.parse(run('yt-dlp', downloaderArgs(['--flat-playlist', '--playlist-items', '1:30', '-J'], list)));
       const entries = listing.entries || [];
       const good = (xs) => xs.filter((x) => x.view_count > 0).length;
       if (good(entries) > good(best.entries)) best = { entries, creator_handle: channelCreator(listing) };
@@ -240,12 +240,12 @@ export function isYoutubeShort(info, url, entries, duration) {
     || entries.some((entry) => String(entry.id) === info.id);
 }
 
-function baseline(info, cookies, url, duration) {
+function baseline(info, url, duration) {
   const youtube = info.extractor_key === 'Youtube';
   if (youtube && duration > YOUTUBE_SHORT_MAX_SECONDS) return { error: 'YouTube video exceeds Shorts length' };
   const list = channelUrl(info);
   if (!list) return { error: `no channel list for ${info.extractor_key}` };
-  const { entries: best } = channelListing(list, cookies);
+  const { entries: best } = channelListing(list);
   if (!best.length) return { error: 'channel list fetch failed' };
   if (youtube && !isYoutubeShort(info, url, best, duration)) return { error: 'not confirmed as a YouTube Short' };
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
@@ -266,8 +266,8 @@ export function instagramComparison(info, reels, nowSec) {
   };
 }
 
-async function viewComparison(info, cookies, grids, url, duration) {
-  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, cookies, url, duration) };
+async function viewComparison(info, grids, url, duration) {
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, url, duration) };
   // yt-dlp maps the creator's username to channel; uploader can be a display name.
   const list = instagramReelsUrl(info.channel);
   try {
@@ -343,12 +343,20 @@ export function downloadWithCaptions(download, youtube) {
   }
 }
 
-function downloadWithYtDlp(url, dir, cookies) {
+function downloadWithYtDlp(url, dir) {
   const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
   const host = platform(url), youtube = host === 'youtube.com' || host === 'youtu.be';
   if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
-  const transcript_note = downloadWithCaptions((subs) => run('yt-dlp', downloaderArgs([...args, ...subs], url, cookies)), youtube);
+  let transcript_note;
+  try {
+    transcript_note = downloadWithCaptions((subs) => run('yt-dlp', downloaderArgs([...args, ...subs], url)), youtube);
+  } catch (error) {
+    if (host === 'tiktok.com' && /unable to download video data[^\r\n]*\b403\b/i.test(error.message)) {
+      throw new Error('TikTok refused the video download (HTTP 403) without cookies. Public profile listing, views, likes, comment counts and captions are still available when TikTok exposes them. This link could not produce a video report.');
+    }
+    throw error;
+  }
   const files = fs.readdirSync(dir);
   if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
   const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
@@ -359,18 +367,18 @@ function downloadWithYtDlp(url, dir, cookies) {
   return { info, media: path.join(dir, media), transcript_note };
 }
 
-async function build(url, dir, { keep, cookies, transcribe }, grids) {
-  const reelId = !cookies && platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
+async function build(url, dir, { keep, transcribe }, grids) {
+  const reelId = platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
   const output = reelId && path.join(dir, `${reelId}.mp4`);
   const { info, media: mp4, transcript_note } = reelId
     ? { info: await downloadInstagramReel(reelId, output), media: output }
-    : downloadWithYtDlp(url, dir, cookies);
+    : downloadWithYtDlp(url, dir);
   const { transcript, transcript_source } = readTranscript(dir, mp4, transcribe);
 
   const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
   const cuts = shotCuts(mp4);
   const fr = frames(mp4, cuts, dur, dir);
-  const { views, views_source, baseline: usual } = await viewComparison(info, cookies, grids, url, dur);
+  const { views, views_source, baseline: usual } = await viewComparison(info, grids, url, dur);
   const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
@@ -398,21 +406,16 @@ export function parseArgs(args) {
     const arg = args[i];
     if (!arg.startsWith('-')) positional.push(arg);
     else if (arg === '--keep' || arg === '--replace') opts[arg.slice(2)] = true;
-    else if (arg === '--cookies-from-browser' || arg === '--transcribe') {
+    else if (arg === '--transcribe') {
       const value = args[++i];
-      if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);
-      if (arg === '--transcribe') {
-        if (!fs.statSync(value, { throwIfNoEntry: false })?.isFile()) throw new Error('--transcribe requires an existing script file');
-        opts.transcribe = path.resolve(value);
-      } else {
-        if (!['chrome', 'firefox', 'safari', 'edge', 'brave'].includes(value)) throw new Error('expected browser chrome, firefox, safari, edge or brave');
-        opts.cookies = value;
-      }
+      if (!value || value.startsWith('-')) throw new Error('--transcribe requires a value');
+      if (!fs.statSync(value, { throwIfNoEntry: false })?.isFile()) throw new Error('--transcribe requires an existing script file');
+      opts.transcribe = path.resolve(value);
     } else throw new Error(`unknown option: ${arg}`);
   }
   const [outDir, ...urls] = positional;
   if (outDir?.includes('%')) throw new Error('the output folder name cannot contain % (yt-dlp and ffmpeg read it as a pattern)');
-  if (!outDir || !urls.length) throw new Error('usage: fetch.mjs <outDir> <url...> [--keep] [--replace] [--cookies-from-browser browser] [--transcribe script]');
+  if (!outDir || !urls.length) throw new Error('usage: fetch.mjs <outDir> <url...> [--keep] [--replace] [--transcribe script]');
   urls.forEach(platform);
   return { outDir, urls, opts };
 }
