@@ -2,7 +2,7 @@
 // node scout.mjs <profile-url>
 // Ranks a creator's 30 most recent posts against their own median views. Reads the channel list only: no downloads, no frames.
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
-import { platform, channelListing, baselineStats, freshPost, isMain, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple } from './fetch.mjs';
+import { platform, channelListing, baselineStats, freshPost, isMain, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple, YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
 import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 // A single video link belongs to fetch.mjs.
@@ -19,20 +19,23 @@ export function profileList(url) {
 }
 
 export function rank(entries, nowSec, platform = 'TikTok') {
-  const comparable = listingPeers(entries, platform).filter(({ id }) => typeof id === 'string' && id.trim() || Number.isSafeInteger(id));
-  const batch = baselineStats(comparable, '', nowSec, null);
-  if (!batch || batch.posts <= MIN_COMPARISON_PEERS) return null;
-  const posts = comparable.flatMap((entry) => {
-    const views = numberFrom(entry.view_count, 'count');
-    if (!(views > 0)) return [];
-    const baseline = baselineStats(comparable, entry.id, nowSec, views);
-    if (baseline?.multiple == null) return [];
-    const timestamp = numberFrom(entry.timestamp, 'timestamp');
-    return [{ multiple: baseline.multiple, views, date: timestamp == null ? null : new Date(timestamp * 1000).toISOString().slice(0, 10),
+  const youtube = platform === 'Youtube';
+  const candidates = entries.filter((entry) => entry && (typeof entry.id === 'string' && entry.id.trim() || Number.isSafeInteger(entry.id)));
+  const comparable = listingPeers(candidates, platform), batch = baselineStats(comparable, '', nowSec, null);
+  const canRank = batch?.posts > MIN_COMPARISON_PEERS;
+  if (!canRank && !youtube) return null;
+  const posts = candidates.flatMap((entry) => {
+    const views = numberFrom(entry.view_count, 'count'), eligible = comparable.includes(entry);
+    const unverified = youtube && numberFrom(entry.duration, 'duration') == null
+      && !(entry.duration > YOUTUBE_SHORT_MAX_SECONDS || entry.width > entry.height);
+    if (!(views > 0) || (!eligible && !unverified)) return [];
+    const multiple = eligible && canRank ? baselineStats(comparable, entry.id, nowSec, views)?.multiple ?? null : null;
+    if (multiple == null && !youtube) return [];
+    return [{ multiple, views, date: entry.timestamp == null ? null : new Date(entry.timestamp * 1000).toISOString().slice(0, 10),
       fresh: freshPost(entry, nowSec), url: [entry.webpage_url, entry.url].find((x) => /^https:\/\//.test(String(x))) ?? null,
       title: String(entry.title || entry.description || '').replace(/\s+/g, ' ').slice(0, 120) }];
-  }).sort((a, b) => b.multiple - a.multiple);
-  return { median_views: batch.median_views, posts };
+  }).sort((a, b) => (b.multiple ?? -1) - (a.multiple ?? -1));
+  return posts.length ? { median_views: canRank ? batch.median_views : null, posts } : null;
 }
 
 if (isMain(import.meta.url)) {
@@ -55,7 +58,8 @@ if (isMain(import.meta.url)) {
       const { entries, creator_handle } = channelListing(list);
       const r = rank(entries, Date.now() / 1000, platform(list) === 'youtube.com' ? 'Youtube' : 'TikTok');
       if (!r) throw new Error('fewer than 6 settled posts with view counts; try again or check the link');
-      for (const p of r.posts) console.log(`${(tinyMultiple(p.multiple) ?? p.multiple.toFixed(2)).padStart(6)}x\t${p.views}\t${p.date ?? ''}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);
+      if (r.median_views == null) console.error('YouTube comparison unavailable: fewer than 6 settled Shorts with usable durations and view counts.');
+      for (const p of r.posts) console.log(`${p.multiple == null ? '' : (tinyMultiple(p.multiple) ?? p.multiple.toFixed(2)).padStart(6) + 'x'}\t${p.views}\t${p.date ?? ''}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);
       console.log(JSON.stringify({ creator_handle, median_views: r.median_views, outliers: r.posts.filter((p) => p.multiple >= 2 && !p.fresh).length, posts: r.posts.length }));
     }
   } catch (e) { console.error(e.message); process.exitCode = 1; }

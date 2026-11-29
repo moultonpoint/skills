@@ -399,6 +399,19 @@ test('scout-peers', () => {
   assert.equal(channelCreator(listing), 'verified');
   assert.equal(rank(entries.slice(0, 5), Date.now() / 1000), null);
   assert.equal(rank([...entries, { id: 9, view_count: 199 }], Date.now() / 1000).posts[0].multiple, 1.99);
+
+  const shorts = Array.from({ length: 30 }, (_, i) => ({ id: 's' + i, view_count: 100 + i, url: 'https://www.youtube.com/shorts/s' + i }));
+  const scout = cli('scout', ['https://www.youtube.com/@NetworkChuck'], youtubeFixture({}, shorts));
+  ok(scout);
+  assert.match(scout.stderr, /YouTube comparison unavailable.*durations/);
+  const lines = scout.stdout.trimEnd().split('\n');
+  assert.equal(lines.length, 31);
+  assert.ok(lines.slice(0, 30).every((line) => /^\t\d+\t/.test(line)));
+  assert.equal(JSON.parse(lines.at(-1)).median_views, null);
+  const mixed = rank([...shorts.slice(0, 6).map((entry) => ({ ...entry, duration: 45 })),
+    { ...shorts[6], duration: 181 }, { ...shorts[7], width: 90, height: 60 }, shorts[8]], Date.now() / 1000, 'Youtube');
+  assert.deepEqual(mixed.posts.map(({ multiple }) => multiple != null), [true, true, true, true, true, true, false]);
+  assert.equal(mixed.posts.at(-1).url, shorts[8].url);
 });
 
 test('guest-downloader', () => {
