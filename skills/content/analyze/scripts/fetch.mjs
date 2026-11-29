@@ -171,7 +171,7 @@ export function wordsToLines(words) {
 }
 
 const stage = /\s*(?:(?:(?:background|upbeat|soft|dramatic|instrumental|tense|ominous|gentle|classical|cheerful|ambient|sad|slow|fast) )?music(?: playing| fades? (?:in|out))?|applause|clapping|laugh(?:s|ter|ing)?|cheering|sighs?|gasps?|silence|inaudible|crosstalk|sound effects?|beep(?:s|ing)?)\s*/i;
-const stageCue = new RegExp(`\\[` + stage.source + `\\]|\\(` + stage.source + `\\)|[♪♫]+`, 'gi');
+const stageCue = new RegExp(String.raw`\[[^\]\r\n]*\]|\(${stage.source}\)|[♪♫]+`, 'gi');
 
 export function spokenLines(transcript, duration = Infinity) {
   return transcript.flatMap(({ text, start, end }) => {
@@ -197,7 +197,7 @@ export function speechMetrics(transcript, mediaDuration, wordTimings, cutoff = m
   const start = Math.min(...lines.map((line) => line.start)), end = Math.max(...lines.map((line) => line.end));
   const speech_span = end > start ? { start, end } : null;
   // Legacy metadata duration can disagree with the physical clip. Do not use it to trim captions into a pace.
-  const canMeasure = speech_span && (mediaDuration != null || !source.some((line) => line.end > cutoff));
+  const canMeasure = speech_span && (mediaDuration != null || !spokenLines(source).some((line) => line.end > cutoff));
   return { words, speech_span, wpm: canMeasure ? numberFrom(Math.round(words * 60 / (end - start)), 'wpm') : null };
 }
 

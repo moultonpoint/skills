@@ -248,6 +248,12 @@ test('speech', () => {
   assert.deepEqual(tx.map((line) => line.text), ['[Soft music]', 'go now', 'please', 'go now', 'go now']);
   assert.deepEqual(speechMetrics(tx, 6.5), { words: 7, speech_span: { start: 2, end: 6.5 }, wpm: 93 });
   assert.equal(metrics({ ...photo, transcript: tx, media_duration: undefined, wpm: 300 }).wpm, null);
+  const noise = { start: 0, end: 2, text: '[door slams]' };
+  assert.deepEqual(speechMetrics([noise], 2), { words: null, speech_span: null, wpm: null });
+  const speech = { start: 2, end: 4, text: 'yes (I mean it) [keys rattle]' };
+  assert.deepEqual(speechMetrics([noise, speech, { ...noise, start: 4, end: 6 }], null, null, 4),
+    { words: 4, speech_span: { start: 2, end: 4 }, wpm: 120 });
+  assert.deepEqual(check(analysis('clip'), [{ ...photo, transcript: [noise] }]), []);
 });
 
 test('local-transcriber', () => {
