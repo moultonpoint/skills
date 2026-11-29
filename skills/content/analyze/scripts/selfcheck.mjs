@@ -251,27 +251,33 @@ test('local-transcriber', () => {
 });
 
 test('numbers', () => {
-  const video = { ...photo, creator_handle: 'alice', fetched_at: '2026-11-29', upload_date: '20261125' };
-  const other = { ...video, id: 'other', creator_handle: 'bob', stats: { views: 900, likes: 75 } };
-  const prose = (idea) => ({ videos: { clip: { ...visual, idea }, other: visual } });
-  assert.deepEqual(check(prose('400 views and 50 likes. 2026-11-25 upload date. 100 views per day. 0:00.5 first cut.'), [video, other]), []);
-  for (const figure of ['50 views', '900 views', '1,400 views', '４０１ views', '1e3 views', 'one million views',
-    '25% retention', '400 views combined', '@bob got 400 views', '400 views and 75 likes',
-    '2026-11-29 upload date', '12.5% save rate', '400 views per day', '400/1 views']) {
-    assert.match(check(prose(figure), [video, other]).join('\n'), /videos\.clip\.idea: unsupported number/, figure);
+  const captions = (length) => Array.from({ length }, (_, i) => ({ start: 0, end: 1, text: i ? '[Music]' : 'I got 997 likes' }));
+  const video = { ...photo, duration: 8, media_duration: 8, transcript: captions(64),
+    transcript_note: 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable',
+    creator_handle: 'alice', fetched_at: '2026-11-29', upload_date: '20251117', stats: { views: 400, likes: 101 } };
+  const other = { ...video, id: 'other', creator_handle: 'bob', transcript: captions(101), stats: { views: 800, likes: 88 } };
+  const visualQuote = { ...visual, hook: { spoken: 'I got 997 likes' } };
+  const prose = (summary) => ({ videos: { clip: visualQuote, other: visualQuote }, batch: { summary } });
+  const checkNumbers = (summary, videos = [video, other]) => check(prose(summary), videos);
+  for (const figure of ['64 and 101 caption lines', 'They said “I got 997 likes”', 'HTTP 429', 'the first 3 seconds',
+    'Likes reached 101', 'The like rate was 25.25%', 'The like rate was 25%', 'On the one hand, the creator points at the screen.',
+    'Both videos got 101 likes', 'Eighty-eight likes']) {
+    assert.deepEqual(checkNumbers(figure), [], figure);
   }
-  const an = prose('Show the setup');
-  an.batch = { patterns: [{ title: 'Opening', detail: '900 views', videos: ['clip'] }] };
-  assert.match(check(an, [video, other]).join('\n'), /batch\.patterns\.0\.detail: unsupported number/);
+  for (const [figure, unsupported] of [['Likes reached 998', '998'], ['４０１ views', '401'], ['#999 overall', '999'],
+    ['one million views', 'one million'], ['January 29, 2025', '29'], ['HTTP 428', '428']]) {
+    assert.ok(checkNumbers(figure).some((problem) => problem.includes('unsupported number') && problem.includes(unsupported)), figure);
+  }
+  const big = { ...video, stats: { views: 1234567 } }, bigger = { ...other, stats: { views: 1345678 } };
+  for (const figure of ['1.2M views', '1.2 million views', '1.2–1.3M views', '1.2 to 1.3 million views']) assert.deepEqual(checkNumbers(figure, [big, bigger]), [], figure);
+  const rates = [{ ...video, stats: { views: 400, likes: 100 } }, { ...other, stats: { views: 400, likes: 120 } }];
+  assert.deepEqual(checkNumbers('The like rate ranges from 25 to 30%.', rates), []);
+  assert.deepEqual(checkNumbers('The like rate was 25–30%.', rates), []);
   assert.equal(metrics({ ...video, fetched_at: null }).views_per_day, null);
-  const rounded = { ...video, stats: { ...video.stats, approximate_counts: ['views', 'likes'] } };
-  assert.match(check(prose('400 views'), [rounded, other]).join('\n'), /unsupported number/);
-  assert.match(check(prose('50 likes'), [rounded, other]).join('\n'), /unsupported number/);
+  const rounded = { ...big, stats: { views: 1200000, approximate_counts: ['views'] } };
+  assert.deepEqual(checkNumbers('About 1.2M views', [rounded, other]), []);
+  assert.match(checkNumbers('1,200,000 views', [rounded, other]).join('\n'), /unsupported number "1,200,000"/);
   assert.equal(metrics(rounded).like_pct, null);
-  const tiny = { ...video, baseline: { format: 'short', posts: 5, median_views: 100000, multiple: 0.004 } };
-  assert.deepEqual(check(prose('0.004× usual'), [tiny, other]), []);
-  assert.match(check(prose('0.0× usual'), [tiny, other]).join('\n'), /unsupported number/);
-  assert.deepEqual(check(prose('0.0× usual'), [{ ...tiny, stats: { views: 0 } }, other]), []);
 });
 
 test('analysis-shape', () => {

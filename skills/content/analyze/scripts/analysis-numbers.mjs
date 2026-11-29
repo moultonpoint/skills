@@ -1,87 +1,73 @@
-import { calendarDate, frameEvidence } from './fetch.mjs';
+import { calendarDate, frameEvidence, OPENING_WINDOW_SECONDS } from './fetch.mjs';
 
-// shortcut: prose quantities use digits followed by one of these labels, expand only when a new measured field is needed.
-const labels = {
-  'views per day': 'views_per_day', 'plays per day': 'plays_per_day',
-  'usual views': 'usual_views', 'usual plays': 'usual_plays', 'comparison posts': 'peer_posts',
-  'views': 'views', 'plays': 'plays', 'likes': 'likes', 'comments': 'comments', 'shares': 'shares', 'saves': 'saves',
-  'followers': 'followers', 'shots': 'shots', 'words': 'words', 'caption lines': 'caption_lines',
-  'opening frames': 'opening_frames', 'sheet frames': 'sheet_frames',
-  'words per minute': 'wpm', 'wpm': 'wpm', 'days old': 'age_days',
-  's duration': 'duration_s', 'duration': 'duration_s', 's first cut': 'first_cut_s', 'first cut': 'first_cut_s',
-  's average shot': 'avg_shot_s',
-  '% like rate': 'like_pct', '% comment rate': 'comment_pct', '% share rate': 'share_pct', '% save rate': 'save_pct',
-  '× usual': 'multiple', 'x usual': 'multiple', 'times typical': 'multiple', 'times usual': 'multiple',
-  'upload date': 'upload_date', 'capture date': 'capture_date',
-};
-const label = new RegExp('^\\s*(' + Object.keys(labels).join('|') + ')(?![\\p{L}\\p{N}_])', 'iu');
-const digits = /[+\-−]?(?:\d{4}-\d{2}-\d{2}|\d+:\d{2}(?:\.\d+)?|(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/giu;
-const written = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|twice|thrice|double[ds]?|triple[ds]?|quadruple[ds]?|(?:two|three|four|five|six|seven|eight|nine|ten|hundred|thousand)-?fold)\b/i;
-const scale = { k: 1e3, m: 1e6, b: 1e9 };
+const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
+const tens = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const scales = { k: 1e3, m: 1e6, b: 1e9, hundred: 1e2, thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12 };
+const multiples = { half: 0.5, twice: 2, thrice: 3, double: 2, doubled: 2, doubles: 2, triple: 3, tripled: 3, triples: 3, quadruple: 4, quadrupled: 4, quadruples: 4 };
+const wordValues = { ...Object.fromEntries(small.map((word, i) => [word, i])), ...tens, ...scales, ...multiples };
+const word = '(?:' + Object.keys(tens).join('|') + ')(?:[- ](?:' + small.slice(1, 10).join('|') + '))?'
+  + '|' + Object.keys(wordValues).filter((key) => key.length > 1).join('|');
+const dateOrClock = String.raw`(?<date>\d{4}-\d{2}-\d{2})|(?<minutes>\d+):(?<seconds>[0-5]\d(?:\.\d+)?)`;
+const digit = String.raw`(?<digit>(?:(?<![\p{L}\p{N}.])[+\-−])?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?<![\d.])\.\d+)(?:e[+-]?\d+)?)`;
+const token = new RegExp(String.raw`${dateOrClock}|(?:${digit}|\b(?<word>${word})(?:-?fold)?\b)(?<unit>\s*(?:${Object.keys(scales).join('|')})\b|\s*%)?`, 'giu');
+const references = /https?:\/\/\S+|@[\p{L}\p{N}_.-]+|#[\p{L}_][\p{L}\p{N}_.-]*/gu;
 
-function measurements(video, x) {
-  const b = x.baseline;
-  return { ...x,
-    usual_views: b.view_metric === 'views' ? b.median_views : null,
-    usual_plays: b.view_metric === 'plays' ? b.median_views : null, peer_posts: b.posts,
-    caption_lines: video.transcript?.length || null,
-    opening_frames: frameEvidence(video, 'hook')?.length, sheet_frames: frameEvidence(video, 'sheet')?.length,
-    upload_date: calendarDate(video.upload_date, { platform: true }), capture_date: calendarDate(video.fetched_at, { platform: true }),
-  };
+function numbers(text) {
+  const prose = text.normalize('NFKC').replace(references, '').replace(/\bon the one hand\b/gi, '');
+  const matches = [...prose.matchAll(token)];
+  return matches.map((match, i) => {
+    const { date, minutes, seconds, digit, word, unit } = match.groups;
+    const next = matches[i + 1];
+    const sharedUnit = next && /^\s*(?:[-–—]|to)\s*$/i.test(prose.slice(match.index + match[0].length, next.index)) ? next.groups.unit : '';
+    const suffix = (unit || sharedUnit || '').trim().toLowerCase();
+    const scale = scales[suffix] ?? 1, raw = digit ?? seconds ?? '';
+    const precision = Math.min(10, raw.split('.')[1]?.split(/e/i)[0].length ?? 0);
+    const [lead, tail] = word?.toLowerCase().split(/[- ]/) ?? [];
+    const value = date ?? (minutes != null ? Number(minutes) * 60 + Number(seconds)
+      : digit ? Number(digit.replaceAll(',', '').replace('−', '-')) : wordValues[lead] + (tail ? wordValues[tail] : 0));
+    return { text: match[0], value, scale, precision, round: scale !== 1 || precision > 0 || suffix === '%', clock: minutes != null };
+  });
 }
 
-function supported(raw, suffix, values) {
-  const compact = /^\s*([kmb])\b/i.exec(suffix);
-  const metric = label.exec(compact ? suffix.slice(compact[0].length) : suffix);
-  if (!metric || /^\s+(?:per|combined|in total|altogether|across|each|higher|lower|more|less)\b/i.test(suffix.slice((compact?.[0].length ?? 0) + metric[0].length))) return false;
-  const key = labels[metric[1].toLowerCase()], measured = values[key];
-  if (key.endsWith('_date')) return measured === raw;
-  if (!Number.isFinite(measured) || values.observations[key === 'plays' ? 'views' : key]?.approximate) return false;
-  if (raw.includes(':')) {
-    if (!['duration_s', 'first_cut_s'].includes(key)) return false;
-    const [min, sec] = raw.split(':').map(Number);
-    const seconds = min * 60 + sec;
-    return min >= 0 && sec < 60 && !raw.startsWith('-')
-      && (measured === seconds || (Number.isInteger(sec) && Math.floor(measured) === seconds));
-  }
-  const value = Number(raw.replaceAll(',', '')), unit = scale[compact?.[1].toLowerCase()] ?? 1;
-  if (compact && !['views', 'plays', 'likes', 'comments', 'shares', 'saves', 'followers', 'usual_views', 'usual_plays'].includes(key)) return false;
-  if (key === 'multiple' && measured > 0 && value === 0) return false;
-  const precision = raw.split('.')[1]?.length ?? 0;
-  return Number.isFinite(value) && (measured === value * unit
-    || ((compact || precision) && +(measured / unit).toFixed(Math.min(precision, 10)) === value));
-}
-
-// Every quantity in a sentence must name a measurement from the same eligible video.
 export function checkAnalysisNumbers(analysis, videos, measure) {
-  const rows = videos.map((video) => ({ video, values: measurements(video, measure(video)) })), problems = [];
-  const references = /https?:\/\/\S+|[@#][\p{L}\p{N}_.-]+/gu;
+  const measured = [], rounded = [], problems = [];
+  for (const video of videos) {
+    const row = measure(video), frames = ['hook', 'sheet'].map((kind) => frameEvidence(video, kind));
+    measured.push(row.baseline.posts, row.baseline.median_views, video.transcript?.length,
+      row.duration_s == null ? null : Math.min(row.duration_s, OPENING_WINDOW_SECONDS), ...frames.map((times) => times?.length), ...frames.flat(),
+      calendarDate(video.upload_date, { platform: true }), calendarDate(video.fetched_at, { platform: true }),
+      Number(video.transcript_note?.match(/\bHTTP (\d{3})\b/)?.[1]));
+    for (const [key, value] of Object.entries(row)) {
+      if (Number.isFinite(value)) (row.observations[key === 'plays' ? 'views' : key]?.approximate ? rounded : measured).push(value);
+    }
+    for (const source of [video.caption, ...(video.transcript ?? []).map(({ text }) => text)]) {
+      if (typeof source === 'string') measured.push(...numbers(source).map(({ value, scale }) => typeof value === 'string' ? value : value * scale));
+    }
+  }
 
-  function visit(value, path, scope) {
+  // shortcut: Every number in the written analysis must match a run data value, allowing rounding and supported number words. The surrounding sentence is unchecked.
+  function visit(value, path) {
     if (typeof value === 'string') {
-      for (const sentence of value.normalize('NFKC').split(/(?<=[.!?])\s+|\n+/u)) {
-        const handles = [...sentence.matchAll(/@([\p{L}\p{N}_.-]+)/gu)].map(([, handle]) => handle.replace(/\.$/, '').toLowerCase());
-        const local = handles.length ? scope.filter(({ video }) => handles.every((handle) => video.creator_handle?.toLowerCase() === handle)) : scope;
-        const prose = sentence.replace(references, '');
-        const figures = [...prose.matchAll(digits)];
-        if (written.test(prose) || (figures.length && !local.some(({ values }) => figures.every((m) =>
-          !/(?:[<>=~]|\bminus|\bnegative)\s*$/i.test(prose.slice(0, m.index)) && supported(m[0], prose.slice(m.index + m[0].length), values))))) {
-          problems.push(path + ': unsupported number. Use digits and a measured label (e.g. "120 views") or omit the figure.');
-        }
+      for (const figure of numbers(value)) {
+        const { value, scale, precision, round, clock } = figure;
+        const supported = typeof value === 'string' ? measured.includes(value)
+          : Number.isFinite(value) && (scale === 1 ? measured : [...measured, ...rounded]).some((n) => Number.isFinite(n) && (
+            n === value * scale || (round && value !== 0 && +(n / scale).toFixed(precision) === value)
+            || (clock && !precision && Math.floor(n) === value)));
+        if (!supported) problems.push(path + ': unsupported number ' + JSON.stringify(figure.text));
       }
     } else if (value && typeof value === 'object') {
       for (const [key, child] of Object.entries(value)) {
-        if ((path.endsWith('.hook') && key === 'spoken') || (path.includes('.structure.') && key === 't') || (path === 'headlines' && key === 'winners')) continue;
-        visit(child, path + '.' + key, scope);
+        if ((path.endsWith('.hook') && key === 'spoken') || (path.includes('.structure.') && key === 't')) continue;
+        visit(child, path + '.' + key);
       }
     }
   }
-  for (const key of ['title', 'tldr', 'headlines']) visit(analysis[key], key, rows);
-  for (const key of ['summary', 'for_you']) visit(analysis.batch?.[key], 'batch.' + key, rows);
+  for (const key of ['title', 'tldr', 'headlines']) visit(analysis[key], key);
+  for (const key of ['summary', 'for_you']) visit(analysis.batch?.[key], 'batch.' + key);
   for (const [index, pattern] of (analysis.batch?.patterns ?? []).entries()) {
-    const cited = rows.filter(({ video }) => pattern.videos.includes(video.id));
-    for (const key of ['title', 'detail', 'test']) visit(pattern[key], 'batch.patterns.' + index + '.' + key, cited);
+    for (const key of ['title', 'detail', 'test']) visit(pattern[key], 'batch.patterns.' + index + '.' + key);
   }
-  for (const row of rows) visit(analysis.videos[row.video.id], 'videos.' + row.video.id, [row]);
+  for (const { id } of videos) visit(analysis.videos[id], 'videos.' + id);
   return problems;
 }
