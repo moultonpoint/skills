@@ -3,10 +3,11 @@
 // Per video, writes <outDir>/<id>/: video.json (stats, transcript, shot cuts), hook.jpg (first 3 s), sheet.jpg (whole video).
 // The mp4 is only needed for frames and is deleted afterwards unless --keep.
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { downloadInstagramReel, instagramReels, instagramReelsUrl } from './instagram.mjs';
+import { downloadInstagramReel, instagramReels, instagramReelsUrl, utcDate } from './instagram.mjs';
 
 export function run(cmd, args, { stderr = false } = {}) {
   const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -175,7 +176,7 @@ export function spokenLines(transcript, duration = Infinity) {
   return transcript.flatMap(({ text, start, end }) => {
     const spoken = String(text ?? '').replace(stageCue, ' ').trim();
     const words = spoken.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
-    if (!words || numberFrom(start, 'time') == null || numberFrom(end, 'time') == null || start < 0 || start >= duration || end < start) return [];
+    if (!words || numberFrom(start, 'time') == null || numberFrom(end, 'time') == null || start >= duration || end < start) return [];
     return [{ text: spoken, start, end: Math.min(end, duration), words }];
   });
 }
@@ -222,10 +223,10 @@ function shotCuts(mp4, start) {
 
 // Sheet times: the middle of every shot, plus one every 4 s inside long shots; at most 48, spread evenly
 // (past 48, some short shots get no frame; the report says so).
-export const SHEET_FRAME_LIMIT = 48;
 export const OPENING_WINDOW_SECONDS = 3;
 
-export function sheetTimes(cuts, dur, max = SHEET_FRAME_LIMIT) {
+function sheetTimes(cuts, dur) {
+  const max = 48;
   const edges = [0, ...cuts, dur], t = [];
   for (let i = 0; i + 1 < edges.length; i++) {
     const [a, b] = [edges[i], edges[i + 1]], n = Math.max(1, Math.round((b - a) / 4));
@@ -404,14 +405,15 @@ function instagramCounts(info, grid) {
 }
 
 export function instagramComparison(info, reels, nowSec) {
-  const counts = instagramCounts(info, reels.find((r) => r.id === info.id));
+  const reel = reels.find((r) => r.id === info.id);
+  const counts = instagramCounts(info, reel);
   const peers = reels.filter((r) => r.pinned !== true && r.view_count != null && !r.approximate_counts?.includes('view_count'));
   const peerMetric = counts.view_metric ?? peers[0]?.view_metric;
   const sameField = peers.filter((r) => r.view_metric === peerMetric);
   const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
   const usual = baselineStats(sameField, info.id, nowSec, exactViews, { observedZeros: true });
   return {
-    ...counts, baseline: usual ? {
+    ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
       ...usual, format: 'reel', source: 'Instagram public Reels grid',
       view_metric: peerMetric,
       ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
@@ -488,23 +490,19 @@ export function readTranscript(dir, media, transcribe) {
 
 const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
 
-export function downloadWithCaptions(download, youtube) {
-  try {
-    download(captionArgs);
-    return undefined;
-  } catch (error) {
-    if (!youtube || !/Unable to download video subtitles[^\r\n]*(?:\b429\b|Too Many Requests)/i.test(error.message)) throw error;
-    download(['--no-write-subs', '--no-write-auto-subs']);
-    return 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable';
-  }
-}
-
 function downloadWithYtDlp(url, dir) {
   const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
-  const host = platform(url), youtube = host === 'youtube.com' || host === 'youtu.be';
+  const youtube = ['youtube.com', 'youtu.be'].includes(platform(url));
   if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
-  const transcript_note = downloadWithCaptions((subs) => publicTransport(url, [...args, ...subs]), youtube);
+  let transcript_note;
+  try {
+    publicTransport(url, [...args, ...captionArgs]);
+  } catch (error) {
+    if (!youtube || !/Unable to download video subtitles[^\r\n]*(?:\b429\b|Too Many Requests)/i.test(error.message)) throw error;
+    publicTransport(url, args);
+    transcript_note = 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable';
+  }
   const files = fs.readdirSync(dir);
   if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
   const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
@@ -529,13 +527,14 @@ async function build(url, dir, { keep, transcribe }, grids) {
   if (!playback) throw new Error('video duration is unavailable');
   const cuts = shotCuts(mp4, media.start).filter((time) => time < playback);
   const fr = frames(mp4, cuts, playback, media.start, dir);
-  const { views, likes, comments, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
+  const { views, likes, comments, gridDate, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
   const v = numberFrom(views, 'count');
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: calendarDate(info.upload_date, { platform: true }), duration: playback, media_duration: media.duration,
+    upload_date: calendarDate(info.upload_date, { platform: true }) ?? calendarDate(gridDate, { platform: true }),
+    duration: playback, media_duration: media.duration,
     media_width: media.width, media_height: media.height, caption: info.description || info.title,
     stats: { views: v, likes: numberFrom(likes, 'count'), comments: numberFrom(comments, 'count'),
       ...countEvidence, shares: numberFrom(info.repost_count, 'count'), saves: numberFrom(info.save_count, 'count') },
@@ -573,8 +572,8 @@ export function parseArgs(args) {
 
 export const batchStatus = (failed, total) => failed === 0 ? 0 : failed === total ? 1 : 3;
 
-const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };
-const reports = ['report.html', 'metrics.csv', 'cheatsheet.html'];
+export const isMain = (url) => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === url; } catch { return false; } };
+const reports = ['metrics.csv', 'cheatsheet.html', 'report.html'];
 const exists = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 const statePath = (dir) => path.join(dir, 'fetch-results.json');
 
@@ -583,13 +582,12 @@ export function readFetchResults(dir) {
 }
 
 function saveFetchResults(dir, attempts) {
-  const staged = fs.mkdtempSync(path.join(dir, '.fetch-results-'));
+  const staged = path.join(dir, '.fetch-results-' + randomUUID());
   try {
-    const file = path.join(staged, 'state.json');
-    fs.writeFileSync(file, JSON.stringify(attempts, null, 2) + '\n');
-    fs.renameSync(file, statePath(dir));
+    fs.writeFileSync(staged, JSON.stringify(attempts, null, 2) + '\n', { flag: 'wx' });
+    fs.renameSync(staged, statePath(dir));
   } finally {
-    fs.rmSync(staged, { recursive: true, force: true });
+    fs.rmSync(staged, { force: true });
   }
 }
 
@@ -600,64 +598,32 @@ export function lockRun(dir) {
   return () => fs.rmdirSync(lock);
 }
 
-// Move any previous shareable files out of their public paths before starting a new fetch.
-// A failed fetch leaves its attempt status and the old evidence available for inspection.
-function retireReports(dir) {
-  const seen = reports.filter((name) => exists(path.join(dir, name)));
-  if (!seen.length) return;
-  const previous = fs.mkdtempSync(path.join(dir, '.previous-results-'));
-  const moved = [];
-  try {
-    for (const name of seen) {
-      if (exists(path.join(dir, name))?.isDirectory()) throw new Error(name + ' is a directory');
-      fs.renameSync(path.join(dir, name), path.join(previous, name));
-      moved.push(name);
+export function retireReports(dir, force = true) {
+  let previous;
+  for (const name of reports.toReversed()) {
+    const file = path.join(dir, name), old = exists(file);
+    if (!old) continue;
+    if (!force && name === 'report.html') throw new Error('report.html exists; use --force to replace it');
+    if (old.isDirectory()) throw new Error(name + ' is a directory');
+    if (force) {
+      previous ??= fs.mkdtempSync(path.join(dir, '.previous-results-'));
+      fs.renameSync(file, path.join(previous, name));
     }
-  } catch (error) {
-    for (const name of moved) fs.renameSync(path.join(previous, name), path.join(dir, name));
-    fs.rmdirSync(previous);
-    throw error;
   }
 }
 
-// Stage the entire set first. On ordinary write/rename errors restore every completed
-// replacement to its old content. The caller holds the run lock throughout publication.
-export function publishReportFiles(dir, contents, force) {
-  if (!force && exists(path.join(dir, reports[0]))) throw new Error('report.html exists; use --force to replace it');
+// Publish the HTML only after both sidecars are ready. The caller holds the run lock.
+export function publishReportFiles(dir, contents) {
   const staged = fs.mkdtempSync(path.join(dir, '.render-'));
-  const published = [];
-  let keepBackups = false;
   try {
-    for (const [i, name] of reports.entries()) {
-      const file = path.join(dir, name), old = exists(file);
-      if (old?.isDirectory()) throw new Error(name + ' exists and is a folder');
-      if (old?.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(file), path.join(staged, 'old-' + name));
-      else if (old) fs.copyFileSync(file, path.join(staged, 'old-' + name));
-      fs.writeFileSync(path.join(staged, name), contents[i]);
-    }
-    for (const name of reports) {
-      fs.renameSync(path.join(staged, name), path.join(dir, name));
-      published.push(name);
-    }
-  } catch (error) {
-    try {
-      for (const name of published.reverse()) {
-        const backup = path.join(staged, 'old-' + name), dest = path.join(dir, name);
-        if (exists(backup)) fs.renameSync(backup, dest);
-        else fs.unlinkSync(dest);
-      }
-    } catch (rollback) {
-      // Retain the originals if an independent filesystem error also prevents rollback.
-      keepBackups = true;
-      throw new AggregateError([error, rollback], 'Report publication and restoration failed; backups are in ' + staged);
-    }
-    throw error;
+    for (const name of reports) fs.writeFileSync(path.join(staged, name), contents[name]);
+    for (const name of reports) fs.renameSync(path.join(staged, name), path.join(dir, name));
   } finally {
-    if (!keepBackups) fs.rmSync(staged, { recursive: true, force: true });
+    fs.rmSync(staged, { recursive: true, force: true });
   }
 }
 
-if (isMain()) {
+if (isMain(import.meta.url)) {
   let args;
   try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const { outDir, urls, opts } = args;
@@ -665,6 +631,7 @@ if (isMain()) {
   let unlock;
   try {
     unlock = lockRun(outDir);
+    retireReports(outDir);
     const previous = readFetchResults(outDir);
     const requested = new Map(urls.map((input) => {
       const url = publicLink(input);
@@ -672,7 +639,6 @@ if (isMain()) {
     }));
     const attempts = [...previous.filter((attempt) => !requested.has(attempt.url)),
       ...[...requested].map(([url, { id }]) => ({ url, id, status: 'pending' }))];
-    retireReports(outDir);
     saveFetchResults(outDir, attempts);
     const grids = new Map();
     let failed = 0;

@@ -21,11 +21,7 @@ const scale = { k: 1e3, m: 1e6, b: 1e9 };
 
 function measurements(video, x) {
   const b = x.baseline;
-  const counts = Object.fromEntries(Object.entries(x.observations)
-    .filter(([key]) => key !== 'views')
-    .map(([key, count]) => [key, count?.approximate ? null : count?.value]));
-  const exact = !x.observations.views?.approximate;
-  return { ...x, ...counts, views: exact ? x.views : null, plays: exact ? x.plays : null,
+  return { ...x,
     usual_views: b.view_metric === 'views' ? b.median_views : null,
     usual_plays: b.view_metric === 'plays' ? b.median_views : null, peer_posts: b.posts,
     caption_lines: video.transcript?.length || null,
@@ -40,7 +36,7 @@ function supported(raw, suffix, values) {
   if (!metric || /^\s+(?:per|combined|in total|altogether|across|each|higher|lower|more|less)\b/i.test(suffix.slice((compact?.[0].length ?? 0) + metric[0].length))) return false;
   const key = labels[metric[1].toLowerCase()], measured = values[key];
   if (key.endsWith('_date')) return measured === raw;
-  if (!Number.isFinite(measured)) return false;
+  if (!Number.isFinite(measured) || values.observations[key === 'plays' ? 'views' : key]?.approximate) return false;
   if (raw.includes(':')) {
     if (!['duration_s', 'first_cut_s'].includes(key)) return false;
     const [min, sec] = raw.split(':').map(Number);
@@ -50,6 +46,7 @@ function supported(raw, suffix, values) {
   }
   const value = Number(raw.replaceAll(',', '')), unit = scale[compact?.[1].toLowerCase()] ?? 1;
   if (compact && !['views', 'plays', 'likes', 'comments', 'shares', 'saves', 'followers', 'usual_views', 'usual_plays'].includes(key)) return false;
+  if (key === 'multiple' && measured > 0 && value === 0) return false;
   const precision = raw.split('.')[1]?.length ?? 0;
   return Number.isFinite(value) && (measured === value * unit
     || ((compact || precision) && +(measured / unit).toFixed(Math.min(precision, 10)) === value));

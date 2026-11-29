@@ -3,10 +3,9 @@
 // Reads <outDir>/analysis.json (written by the agent, shape in ../SKILL.md) and each <outDir>/<id>/video.json (from fetch.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { calendarDate, countAge, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
   shotEvidence, tinyMultiple, viewCount, viewMultiple, speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS,
-  lockRun, publishReportFiles, readFetchResults } from './fetch.mjs';
+  isMain, lockRun, publishReportFiles, readFetchResults, retireReports } from './fetch.mjs';
 import { checkAnalysisNumbers } from './analysis-numbers.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -39,17 +38,9 @@ export const figures = (h) => h.replace(/(?<![\w.#])(\d[\d,.]*(?:[–-]\d[\d,.]*
 const times = (t) => String(t ?? '').replace(/(\d)x(?![\w])/g, '$1×');
 // Straight quotes from the agent as typographic ones (before escaping).
 const curly = (t) => String(t ?? '').replace(/(^|[\s(\[—–-])"/g, '$1“').replace(/"/g, '”').replace(/(^|[\s(\[—–-])'/g, '$1‘').replace(/'/g, '’');
-// Sentence breaks: after . ! ? (and a closing quote or bracket), before something that starts a sentence.
-const SENT = /(?<=[.!?…]["”’)]?)\s+(?=[A-Z0-9“"‘(@#])/u;
-// Agent prose as short paragraphs: blank lines split it, and a paragraph over 50 words breaks every 2 sentences.
 export function prose(text, cls = '') {
-  return String(text ?? '').split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean).flatMap((para) => {
-    const ss = para.split(SENT);
-    if (para.split(/\s+/).length <= 50 || ss.length < 2) return [para];
-    const out = [], k = ss.length < 3 ? 1 : 2;
-    for (let i = 0; i < ss.length; i += k) out.push(ss.slice(i, i + k).join(' '));
-    return out;
-  }).map((t) => `<p${cls ? ` class="${cls}"` : ''}>${figures(esc(curly(t)))}</p>`).join('');
+  return String(text ?? '').split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean)
+    .map((t) => `<p${cls ? ` class="${cls}"` : ''}>${figures(esc(curly(t)))}</p>`).join('');
 }
 const list = (xs, tag = 'ul') => (xs?.length ? `<${tag}>${xs.map((x) => `<li>${figures(esc(curly(x)))}</li>`).join('')}</${tag}>` : '');
 
@@ -61,9 +52,8 @@ const HEADS = ['board', 'patterns', 'numbers', 'winners'];
 const hd = (hl, key, name) => (hl?.[key] ? `<p class="kicker">${name}</p><h2>${esc(curly(times(hl[key])))}</h2>` : `<h2>${name}</h2>`);
 
 // Checks the agent's analysis against the fetched evidence; returns a list of problems.
-// fetched: ids of every fetched video folder, so one left out of analysis.json is caught.
-export function check(an, vids, fetched = vids.map((v) => v.id)) {
-  const out = [], byId = new Set(fetched);
+export function check(an, vids) {
+  const out = [], byId = new Set(vids.map((v) => v.id));
   const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
   const text = x => typeof x === 'string' && x.trim().length > 0;
   const strings = xs => Array.isArray(xs) && xs.every(text);
@@ -77,7 +67,7 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
     else for (const [k, x] of Object.entries(an.headlines)) if (!HEADS.includes(k) || !text(x)) out.push(`headlines.${k}: keys are ${HEADS.join(', ')}, each nonempty text`);
   }
   for (const id of Object.keys(an.videos)) if (!byId.has(id)) out.push(`unknown analysis video: ${id}`);
-  for (const id of fetched) if (!Object.hasOwn(an.videos, id)) out.push(`${id}: fetched but missing from analysis.json`);
+  for (const id of byId) if (!Object.hasOwn(an.videos, id)) out.push(`${id}: fetched but missing from analysis.json`);
   for (const v of vids) {
     if (!Object.hasOwn(an.videos, v.id)) continue;
     const a = an.videos[v.id];
@@ -198,7 +188,7 @@ export const cut = (t, max = Infinity) => { const c = [...GR.segment(t)].map((g)
 // These measurements are shared by the report, board, CSV and analysis guard.
 export function metrics(v) {
   const observations = Object.fromEntries(['views', 'likes', 'comments', 'shares', 'saves'].map((key) => [key, viewCount(v, key)]));
-  const { views } = observations;
+  const { views, likes, comments, shares, saves } = observations;
   const amount = views?.value ?? null, age = countAge(v), label = viewLabel(v);
   const duration = playbackDuration(v), media = numberFrom(v.media_duration, 'duration');
   const tx = Array.isArray(v.transcript) ? v.transcript : [];
@@ -212,6 +202,7 @@ export function metrics(v) {
   }));
   return {
     ...speech, ...rates, observations, view_label: label, baseline, multiple: baseline.multiple ?? null,
+    likes: likes?.value, comments: comments?.value, shares: shares?.value, saves: saves?.value,
     views: label === 'views' ? amount : null, plays: label === 'plays' ? amount : null, age_days: age,
     views_per_day: label === 'views' ? perDay : null, plays_per_day: label === 'plays' ? perDay : null,
     followers: numberFrom(v.followers, 'count'), duration_s: duration, shots: shots.shots,
@@ -334,23 +325,6 @@ function board(vids, an, hooks, label) {
   return `<section class="board" id="overview">${hd(an.headlines, 'board', 'Public counts against each creator’s usual')}<p class="note">1× is ${whose} usual count: the middle of their eligible comparison posts. Bars right of it got more, grey bars left of it fewer. Log scale.${groups.size > 1 ? ' Ranks are within each creator and comparison source.' : ''}${vids.some((v) => vids.some((w) => creatorLabel(v) && creatorLabel(w) === creatorLabel(v) && comparisonEvidence(w).median_views != null && comparisonEvidence(v).median_views != null && comparisonEvidence(w).median_views !== comparisonEvidence(v).median_views)) ? ' Each video’s usual leaves that video out, so it can differ a little between videos.' : ''}</p><div class="rows" style="--one:${pct(one)}">${head}${list}</div>${LIMITS}</section>`;
 }
 
-// One stylesheet serves every report shape; each report keeps only the rules whose classes it uses.
-// A selector stays when all its classes (outside :not()) appear in the page. @media blocks are pruned inside; other @-rules are kept whole.
-const classes = (html) => new Set([...html.matchAll(/class="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/)));
-export function shake(css, used) {
-  const ok = (sel) => [...sel.replace(/:not\([^)]*\)/g, '').matchAll(/\.([\w-]+)/g)].every((m) => used.has(m[1]));
-  const block = (j) => { for (let d = 1; d; j++) d += css[j] === '{' ? 1 : css[j] === '}' ? -1 : 0; return j; };
-  let out = '', i = 0;
-  for (let open; (open = css.indexOf('{', i)) >= 0;) {
-    const head = css.slice(i, open).trim();
-    if (head.startsWith('@')) { const end = block(open + 1), inner = css.slice(open + 1, end - 1), kept = head.startsWith('@media') ? shake(inner, used) : inner; if (kept) out += `${head}{${kept}}`; i = end; continue; }
-    const close = css.indexOf('}', open), keep = head.split(',').filter(ok);
-    if (keep.length) out += `${keep.join(',')}${css.slice(open, close + 1)}`;
-    i = close + 1;
-  }
-  return out;
-}
-
 // Ink & Chalk by default; inside a host that defines theme variables (such as T3 Code), the host's surfaces win.
 const CSS = `${font}
 :root{color-scheme:light dark;--chalk:var(--background,#F1EFE8);--ink:var(--foreground,#15171C);--mute:var(--muted-foreground,#55565B);--line:var(--border,#D9D6CC);--panel:var(--card,#E9E6DC);--band:#15171C;--band-ink:#F1EFE8;--band-mute:#ABA9A1;--r:var(--radius,12px);--hr:1px solid var(--line);--tint:color-mix(in srgb,var(--ink) 14%,transparent);--cols:44px minmax(0,1.3fr) minmax(140px,1fr) 6.5rem}
@@ -376,7 +350,7 @@ h3{font-size:1.4375rem;font-weight:700;color:var(--ink);margin:36px 0 10px;lette
 .lx{font-size:clamp(2.8rem,5vw,4rem);line-height:.9;letter-spacing:-.04em;margin-top:4px}.line,.lq{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;font-weight:500;line-height:1.35}.line{-webkit-line-clamp:2}.lq{margin-top:6px;-webkit-line-clamp:4}
 .mast .meta{margin:18px 0 0;color:var(--band-mute)}.mast ::selection,.foryou ::selection,.sign ::selection{background:var(--band-ink);color:var(--band)}.mast :focus-visible,.sign :focus-visible,.skip:focus-visible{outline-color:var(--band-ink)}
 main.wrap{padding-top:clamp(36px,5vw,64px);padding-bottom:80px}
-.board h2,.batch>h2,.briefs>h2,.numbers h2,.winners h2,.openers h2{font-size:clamp(1.4rem,2.6vw,1.9rem);margin:0 0 6px}
+.board h2,.batch>h2,.briefs>h2,.numbers h2{font-size:clamp(1.4rem,2.6vw,1.9rem);margin:0 0 6px}
 .bhead,.board a{display:grid;grid-template-columns:var(--cols);column-gap:16px;border-bottom:var(--hr)}.bhead{position:sticky;top:44px;z-index:4;align-items:end;margin-top:20px;padding:10px 8px 8px;background:var(--chalk);font-weight:600}.bhead>span:last-child{text-align:right}
 .axis{position:relative;height:1.2em}.axis i{position:absolute;bottom:0;transform:translateX(-50%);font-style:normal;font-weight:500;white-space:nowrap}.axis i.one{color:var(--ink);font-weight:700}
 .rows{margin-bottom:20px}.bhead+ol{border-top:0!important}.board ol{list-style:none;margin:0;padding:0;border-top:var(--hr)}
@@ -415,27 +389,23 @@ main>#videos:first-child>.video:first-of-type{margin-top:0}
 .beats .n{font-weight:700}.beats .t{color:var(--mute);font-size:.9rem;padding-top:.1em}
 .steal{background:var(--panel);border-radius:var(--r);padding:4px 22px 16px;margin:0 0 8px}.steal h3{margin-top:16px}.steal ol{margin:0;padding-left:1.3em}.steal li{padding:5px 0 5px 4px}.steal li::marker{font-weight:700}
 .fig{font-weight:600;white-space:nowrap}.summary p{max-width:62ch;margin-bottom:14px}.summary p:first-child{font-size:1.15rem;line-height:1.55}.pattern p+p,.read section p+p{margin-top:6px}.hookrows dd p{margin:0}.hookrows dd p+p{margin-top:6px}
-details{margin-top:20px;border-top:var(--hr);padding-top:12px}summary{cursor:pointer;color:var(--mute);font-weight:500}.summary .rest{margin-top:4px}.summary .rest[open]>summary{margin-bottom:12px}
+details{margin-top:20px;border-top:var(--hr);padding-top:12px}summary{cursor:pointer;color:var(--mute);font-weight:500}
 .tx{font-size:.92rem;margin-top:10px}.tx i{font-style:normal}
 details img{max-width:100%;display:block;border-radius:6px}figure{margin:12px 0}
 .sign{background:var(--band);color:var(--band-ink);font-size:.95rem}.sign .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:16px 28px;padding-top:36px;padding-bottom:40px}
 .sign .m{width:40px}.sign p{margin:0;flex:1 1 320px;color:var(--band-mute)}.sign p b{color:var(--band-ink);font-weight:600}.sign nav{display:flex;flex-wrap:wrap;gap:6px 18px}
-.howto{margin:0 0 clamp(28px,4vw,40px);border:var(--hr);border-radius:var(--r);padding:12px 18px}.howto summary{color:var(--ink);font-weight:600}.howto ul{margin:10px 0 4px;padding-left:1.2em;max-width:72ch}.howto li{padding:4px 0}
 .tldr{margin:22px 0 0;padding:0;list-style:none;max-width:62ch;font-size:clamp(1rem,1.6vw,1.15rem)}.tldr li{padding:6px 0 6px 1.1em;position:relative;line-height:1.45}.tldr li::before{content:"";position:absolute;left:0;top:.95em;width:.45em;height:2px;background:var(--band-ink)}
 .kicker{font-weight:600;margin:0 0 4px;letter-spacing:.01em}
 .briefs{margin-top:clamp(64px,9vw,104px);padding-top:24px;border-top:3px solid var(--ink)}
 .brief{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:18px;padding:18px 0;border-bottom:var(--hr);align-items:start}.brief .thumb{grid-row:auto;width:52px}
 .brief h3{font-size:1.125rem;line-height:1.3;margin:2px 0 4px;color:var(--ink)}.brief .crumb{margin:0}.facts{margin:0 0 6px}.brief ul{margin:0;padding-left:1.1em;font-size:.95rem}.brief p{font-size:.95rem}.brief .x{margin:0}
 .lines{list-style:none;margin:0;padding:0}.lines li,.tests p{display:grid;grid-template-columns:4rem 1fr;gap:12px;margin:0;padding:8px 0;border-top:var(--hr)}.lines .solo,.tests p{grid-template-columns:1fr;gap:0}
-.numbers,.winners,.openers{margin-top:clamp(48px,7vw,80px)}
+.numbers{margin-top:clamp(48px,7vw,80px)}
 .scroll{overflow-x:auto;margin-top:16px}.scroll,.jump .wrap{background:linear-gradient(90deg,transparent,var(--chalk) 60%) 100% 0/40px 100% no-repeat local,linear-gradient(270deg,var(--tint),transparent) 100% 0/14px 100% no-repeat scroll}
 table{border-collapse:collapse;width:100%;font-size:.88rem;white-space:nowrap;overflow-wrap:normal}th,td{padding:9px 8px;text-align:right;border-bottom:var(--hr)}tr:last-child>*{border-bottom:0}
 thead th{font-weight:600;background:var(--panel);border-top:var(--hr);white-space:normal}tbody th{text-align:left;font-weight:600}tbody th,thead th:first-child{position:sticky;left:0;z-index:1}thead th:first-child{text-align:left}tbody th{background:var(--chalk)}tbody th a{display:block;text-decoration:none}tbody th b{font-weight:700}.ol{display:block;max-width:11rem;overflow:hidden;text-overflow:ellipsis;font-weight:400}
-.winners table{width:auto;min-width:min(100%,520px)}.winners td{font-weight:600}
-.openers ol{list-style:none;margin:16px 0 0;padding:0}.openers li{display:grid;grid-template-columns:5.5rem 1fr;gap:12px;padding:10px 0;border-bottom:var(--hr)}.openers li b{font-size:1.1rem}.openers li a{color:var(--mute);font-size:.85rem;margin-left:6px}
 .speed{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:.88rem;color:var(--mute);margin:-8px 0 18px}.speed b{color:var(--ink);font-weight:600}
 .meta2{font-size:.85rem;margin-top:12px}
-.hits{list-style:none;margin:0;padding:0}.hits li{display:grid;grid-template-columns:4.5rem 1fr;gap:12px;padding:8px 0;border-bottom:var(--hr)}.hits small{display:block}
 .jump{position:sticky;top:0;z-index:5;background:var(--chalk);border-bottom:var(--hr)}.jump .wrap{display:flex;align-items:stretch;gap:4px 22px;overflow-x:auto;scrollbar-width:none;height:44px;white-space:nowrap}
 .jump a{display:flex;align-items:center;text-decoration:none;font-size:.9rem;font-weight:500;color:var(--mute)}.jump a:hover{color:var(--ink)}.jump .jm{color:var(--ink);display:flex;align-items:center}.jump .m{width:24px}
 .num{font-weight:700}.num small{font-size:.85em;font-weight:400}
@@ -446,14 +416,13 @@ thead th{font-weight:600;background:var(--panel);border-top:var(--hr);white-spac
 .skip{position:absolute;left:12px;top:-60px;z-index:9;background:var(--band-ink);color:var(--band);padding:10px 14px;border-radius:8px;font-weight:600}.skip:focus{top:12px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .x.none{font-size:.9375rem;color:var(--mute);font-weight:500}.board .more{border-top:0;margin:0;padding:0}.board .more summary{padding:10px 8px;border-bottom:var(--hr)}.board ol+.more,.board .more+ol{margin-top:0;border-top:0}
-.winners .scroll{display:inline-block;max-width:100%}
 a,summary{touch-action:manipulation}
-@media (pointer:coarse){.refs a,.openers li a,.sign nav a,.crumb a{display:inline-block;padding:10px 0}}
+@media (pointer:coarse){.refs a,.sign nav a,.crumb a{display:inline-block;padding:10px 0}}
 @media (max-width:760px){.hero,.foryou{grid-template-columns:1fr}.lead{grid-column:auto;grid-row:auto;margin-top:24px}.bhead{grid-template-columns:40px minmax(0,1fr);padding-top:6px;padding-bottom:6px}.bhead>span:not(.axis),.axis .minor{display:none}.bhead .axis{grid-column:2}.cols{grid-template-columns:1fr}.side{position:static;order:2}.stats{grid-template-columns:1fr 1fr;column-gap:20px}.tfi{grid-template-columns:1fr}.vhead{flex-direction:column;gap:8px}.verdict{text-align:left}
 .board a{grid-template-columns:40px minmax(0,1fr) auto;row-gap:6px}.thumb{grid-row:1/4;width:40px}.bar{grid-column:2/-1;grid-row:2}.sub{grid-row:3}.x{font-size:1.15rem}
 .hookrows div{grid-template-columns:1fr;gap:0}.beats li{grid-template-columns:1.2rem 4.4rem 1fr;gap:8px}}
 @media (max-width:600px){.strip{grid-template-columns:repeat(3,1fr);row-gap:10px}.ol{font-size:0}.jump .jm{display:none}.brief{grid-template-columns:36px minmax(0,1fr) auto;gap:12px}.brief .thumb{width:36px}.brief .x{font-size:1.1rem}.line{display:block;-webkit-line-clamp:none}}
-@media print{:root{--chalk:#fff;--ink:#15171C;--mute:#55565B;--line:#D9D6CC;--panel:#E9E6DC}body:has(#sheet:target)>:not(main),body:has(#sheet:target) main>:not(#take){display:none}body:has(#sheet:target) .foryou{--band-ink:#15171C;--band-mute:#55565B;background:none;padding:0;margin:0;font-size:.9rem}.moves{font-size:1rem}.tests{font-size:.8rem;line-height:1.4}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.jump,.skip,.pn,.howto,.crumb a{display:none}.side{position:static}h2,h3,.vhead{break-after:avoid}.board li,tr,.stats div,.beats li,.pattern,.lead,.brief{break-inside:avoid}.scroll{overflow:visible;background:none}table{white-space:normal;font-size:.72rem}th,td{padding:5px 6px}tbody th{position:static}.ol{display:none}}`;
+@media print{:root{--chalk:#fff;--ink:#15171C;--mute:#55565B;--line:#D9D6CC;--panel:#E9E6DC}body:has(#sheet:target)>:not(main),body:has(#sheet:target) main>:not(#take){display:none}body:has(#sheet:target) .foryou{--band-ink:#15171C;--band-mute:#55565B;background:none;padding:0;margin:0;font-size:.9rem}.moves{font-size:1rem}.tests{font-size:.8rem;line-height:1.4}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.jump,.skip,.pn,.crumb a{display:none}.side{position:static}h2,h3,.vhead{break-after:avoid}.board li,tr,.stats div,.beats li,.pattern,.lead,.brief{break-inside:avoid}.scroll{overflow:visible;background:none}table{white-space:normal;font-size:.72rem}th,td{padding:5px 6px}tbody th{position:static}.ol{display:none}}`;
 
 // Side by side: one row per video, the numbers a poster compares.
 function numbers(vids, label, an) {
@@ -500,8 +469,7 @@ const cell = (x) => { let t = x == null ? '' : String(x); if (/^[=+\-@\t\r]/.tes
 export function csv(dir, { an, vids, failures = [] } = load(dir)) {
   const { vids: sorted, ranks } = rankedVideos(vids);
   const rows = sorted.map((v) => { const x = metrics(v), h = an.videos[v.id]?.hook || {};
-    const counts = Object.fromEntries(['likes', 'comments', 'shares', 'saves'].map((key) => [key, x.observations[key]?.value]));
-    return { ...x, ...counts, status: 'ok', count_source: v.stats?.views_source,
+    return { ...x, status: 'ok', count_source: v.stats?.views_source,
       estimated_metrics: x.wpm != null && !v.transcript_words ? 'wpm' : '',
       id: v.id, rank: ranks.get(v.id), creator: v.uploader, creator_handle: v.creator_handle, url: v.url,
       upload_date: uploadDate(v.upload_date), approximate_counts: v.stats?.approximate_counts?.join(' '), hashtags: x.hashtags.join(' '),
@@ -553,8 +521,8 @@ h2{font-size:.8125rem;font-weight:600;margin:26px 0 8px}
 ${(({ moves, rest }) => `${moves ? `<h2>Do this next</h2>${moves}` : ''}${rest}`)(sheetParts(an, ordered.vids, ordered.groupCount))}
 ${incompleteBatch(failures)}
 <p class="foot">Made with ${REPO.replace('https://', '')}</p>
-</main>`, used = classes(body);
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}: one-page sheet</title><style>${shake(css, used)}</style></head><body>${body}</body></html>`;
+</main>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}: one-page sheet</title><style>${css}</style></head><body>${body}</body></html>`;
 }
 
 function incompleteBatch(failures) {
@@ -588,15 +556,9 @@ export function render(dir, loaded = load(dir)) {
   const tag = (v) => `${hooks.has(v.id) ? `<i class="${hooks.get(v.id)}"></i>` : ''}${label(v)}`;
   // What to do comes before the reasoning. The take box is also the one-page sheet: its link at the top prints it alone.
   const take = sp.moves || sp.rest ? `<section class="foryou" id="take" aria-labelledby="sheet"><div><h2 id="sheet">What to take for your channel</h2>${sp.moves}</div>${sp.rest ? `<div>${sp.rest}</div>` : ''}</section>` : '';
-  const paras = b?.summary ? prose(b.summary).split('</p>').filter(Boolean).map((p) => p + '</p>') : [];
   const batch = b ? `<section class="batch" id="batch">${hd(an.headlines, 'patterns', `Across ${vids.length} videos`)}
-${paras.length ? `<div class="summary">${paras.slice(0, 2).join('')}${paras.length > 2 ? `<details class="rest"><summary>The full reasoning (${paras.length - 2} more paragraph${paras.length > 3 ? 's' : ''})</summary>${paras.slice(2).join('')}</details>` : ''}</div>` : ''}
+${b.summary ? `<div class="summary">${prose(b.summary)}</div>` : ''}
 ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns].sort((p, q) => (q.videos?.length || 0) - (p.videos?.length || 0)).map((p) => `<article class="pattern"><h4>${esc(curly(p.title))}</h4>${prose(p.detail)}${p.test && !sp.tested.has(p) ? `<p class="test"><b>To test:</b> ${figures(esc(curly(p.test)))}</p>` : ''}${p.videos?.length ? `<p class="refs">${p.videos.map((id) => { const v = vids.find((x) => x.id === id); return `<a href="#${v ? at(v) : ''}">${v ? tag(v) : esc(id)}${v && mult(v) != null ? ` · ${mx(v)}` : ''}</a>`; }).join(' ')}</p>` : ''}</article>`).join('')}</div>` : ''}</section>` : '';
-  // First lines only: a described visual is not a line to set against the others (the board and the take box still show it).
-  const lines = vids.filter((v) => mult(v) != null).map((v) => [v, an.videos[v.id].hook || {}]).filter(([, h]) => h.spoken || h.text_on_screen);
-  // The board shows every opening until it folds its middle; from then on, set the best openings against the worst.
-  const ends = groupCount === 1 && vids.length > 17 && lines.length > 8 ? [...lines.slice(0, 5), ...lines.slice(-3)] : [];
-  const opening = ends.length ? `<section class="openers" id="openers"><h2>Best and worst openings</h2><p class="note">The first lines of the 5 best and 3 worst performers that have one. Spoken words are quoted; on-screen words are labelled.</p><ol>${ends.map(([v, h]) => `<li><b>${mx(v)}</b><span>${say(h)} <a href="#${at(v)}">${label(v)}</a></span></li>`).join('')}</ol></section>` : '';
   const title = esc(curly(times(an.title || 'Video analysis')));
   // The answer before the reasoning: the best video against its creator's usual, computed from video.json, never written by the agent.
   const top = vids[0], rated = vids.filter((v) => mult(v) != null);
@@ -612,21 +574,18 @@ ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns]
   const body = `<a class="skip" href="#main">Skip to the report</a>
 <header class="mast"><div class="wrap"><div class="bar-top">${out(REPO, `${MDEF}<span>moultonpoint</span>`).replace('<a ', '<a class="brand" ')}<span class="tool">${out(REPO, 'analyze')}, a free skill</span></div>
 <div${lead ? ' class="hero"' : ''}><h1>${title}</h1>${lead}${an.tldr?.length ? `<ul class="tldr">${an.tldr.map((t) => `<li>${figures(esc(curly(t)))}</li>`).join('')}</ul>` : ''}<p class="meta">${[day(an.date), take && '<a href="#sheet">What to take (prints alone)</a>', `${vids.length} video${many ? 's' : ''}`, creators.length <= 3 ? esc(creators.join(', ')) : `${creators.length} creators`].filter(Boolean).join(' · ')}</p></div></div></header>
-${many ? `<nav class="jump" aria-label="Report sections"><div class="wrap">${out(REPO, MU).replace('<a ', '<a class="jm" aria-label="moultonpoint/skills" ')}${[take && ['take', 'Take'], ['overview', 'Board'], b && ['batch', 'Patterns'], ['numbers', 'Numbers'], opening && ['openers', 'Openings'], ['videos', `Videos (${vids.length})`]].filter(Boolean).map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</div></nav>` : ''}
-<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? numbers(vids, label, an) : ''}${opening}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS}</main>
+${many ? `<nav class="jump" aria-label="Report sections"><div class="wrap">${out(REPO, MU).replace('<a ', '<a class="jm" aria-label="moultonpoint/skills" ')}${[take && ['take', 'Take'], ['overview', 'Board'], b && ['batch', 'Patterns'], ['numbers', 'Numbers'], ['videos', `Videos (${vids.length})`]].filter(Boolean).map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</div></nav>` : ''}
+<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? numbers(vids, label, an) : ''}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS}</main>
 <footer class="sign"><div class="wrap">${MU}<p><b>Made with moultonpoint/skills.</b> Free, local, MIT licensed: run ${out(REPO, 'analyze')} on your own links.</p>
 <nav>${out('https://www.youtube.com/@moultonpoint', 'YouTube')}${out('https://www.tiktok.com/@moultonpoint', 'TikTok')}${out('https://x.com/moultonpoint', 'X')}${out(REPO, 'GitHub')}</nav></div></footer>`;
-  const used = classes(body);
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><meta name="theme-color" content="#15171C"><style>${shake(CSS, used)}
+<title>${title}</title><meta name="theme-color" content="#15171C"><style>${CSS}
 ${frames}</style></head><body>
 ${body}
 </body></html>`;
 }
 
-// realpath: the skill is usually run through the .agents/skills symlink, and paths may contain spaces
-const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url)) {
   const [dir, flag, ...extra] = process.argv.slice(2);
   if (!dir || dir.startsWith('-') || (flag !== undefined && flag !== '--force') || extra.length) {
     console.error('usage: render.mjs <outDir> [--force]'); process.exit(2);
@@ -635,8 +594,9 @@ if (isMain()) {
   let unlock;
   try {
     unlock = lockRun(dir);
+    retireReports(dir, flag === '--force');
     const run = load(dir);
-    publishReportFiles(dir, [render(dir, run), csv(dir, run), cheatsheet(dir, run)], flag === '--force');
+    publishReportFiles(dir, { 'report.html': render(dir, run), 'metrics.csv': csv(dir, run), 'cheatsheet.html': cheatsheet(dir, run) });
     console.log(out);
     console.log(sheet);
     console.log(page);

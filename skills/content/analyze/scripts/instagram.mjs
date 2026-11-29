@@ -12,7 +12,7 @@ export function instagramReelsUrl(handle) {
 
 const whole = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 100e9 ? value : null;
 const timestamp = (value) => Number.isSafeInteger(value) && value > 0 && value <= 4102444799 ? value : null;
-const utcDate = (value) => value == null ? null : new Date(value * 1000).toISOString().slice(0, 10);
+export const utcDate = (value) => value == null ? null : new Date(value * 1000).toISOString().slice(0, 10);
 
 function publicCount(value) {
   if (typeof value === 'string') {

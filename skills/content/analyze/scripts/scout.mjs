@@ -2,16 +2,14 @@
 // node scout.mjs <profile-url>
 // Ranks a creator's 30 most recent posts against their own median views. Reads the channel list only: no downloads, no frames.
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
-import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { platform, channelListing, baselineStats, freshPost, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple } from './fetch.mjs';
+import { platform, channelListing, baselineStats, freshPost, isMain, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple } from './fetch.mjs';
 import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 // A single video link belongs to fetch.mjs.
 export function profileList(url) {
   const host = platform(url), u = new URL(url), seg = u.pathname.split('/').filter(Boolean);
   if (host === 'tiktok.com' && seg.length === 1 && /^@[\w.-]+$/.test(seg[0])) return `https://www.tiktok.com/${seg[0]}`;
-  if (host === 'youtube.com' && (/^@[\w.-]+$/.test(seg[0]) || (['channel', 'c', 'user'].includes(seg[0]) && seg[1])) && !['watch', 'shorts'].includes(seg[0]))
+  if (host === 'youtube.com' && (/^@[\w.-]+$/.test(seg[0]) || (['channel', 'c', 'user'].includes(seg[0]) && seg[1])))
     return `https://www.youtube.com/${seg.slice(0, seg[0].startsWith('@') ? 1 : 2).join('/')}/shorts`;
   if (host === 'instagram.com' && (seg.length === 1 || (seg.length === 2 && seg[1] === 'reels'))) {
     const list = instagramReelsUrl(seg[0]);
@@ -21,15 +19,13 @@ export function profileList(url) {
 }
 
 export function rank(entries, nowSec, platform = 'TikTok') {
-  const comparable = listingPeers(entries, platform);
+  const comparable = listingPeers(entries, platform).filter(({ id }) => typeof id === 'string' && id.trim() || Number.isSafeInteger(id));
   const batch = baselineStats(comparable, '', nowSec, null);
   if (!batch || batch.posts <= MIN_COMPARISON_PEERS) return null;
-  const posts = comparable.flatMap((entry, index) => {
-    const id = entry.id ?? String(index);
+  const posts = comparable.flatMap((entry) => {
     const views = numberFrom(entry.view_count, 'count');
     if (!(views > 0)) return [];
-    const peers = comparable.filter((other) => other !== entry);
-    const baseline = baselineStats(peers, id, nowSec, views);
+    const baseline = baselineStats(comparable, entry.id, nowSec, views);
     if (baseline?.multiple == null) return [];
     const timestamp = numberFrom(entry.timestamp, 'timestamp');
     return [{ multiple: baseline.multiple, views, date: timestamp == null ? null : new Date(timestamp * 1000).toISOString().slice(0, 10),
@@ -39,8 +35,7 @@ export function rank(entries, nowSec, platform = 'TikTok') {
   return { median_views: batch.median_views, posts };
 }
 
-const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };
-if (isMain()) {
+if (isMain(import.meta.url)) {
   const [url, ...extra] = process.argv.slice(2);
   let list;
   try {

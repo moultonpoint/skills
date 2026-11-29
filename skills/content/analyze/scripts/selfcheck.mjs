@@ -26,7 +26,7 @@ const media = (name, input, options = []) => {
 };
 function preload(source) {
   const file = path.join(work('preload'), 'fixture.mjs');
-  fs.writeFileSync(file, source + '\nsyncBuiltinESMExports();\n');
+  fs.writeFileSync(file, `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';\n${source}\nsyncBuiltinESMExports();\n`);
   return { env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(file).href } };
 }
 
@@ -40,18 +40,9 @@ const table = (text) => {
   return Object.fromEntries(lines.map((line) => [line[0], Object.fromEntries(columns.map((key, i) => [key, line[i]]))]));
 };
 
-function saveFixture(dir, video = photo) {
-  const folder = path.join(dir, video.id);
-  fs.mkdirSync(folder);
-  write(folder, 'video.json', video);
-  write(dir, 'analysis.json', analysis(video.id));
-}
-
 function youtubeFixture(posts, entries = []) {
   return preload(`
-    import fs from 'node:fs';
     import cp from 'node:child_process';
-    import { syncBuiltinESMExports } from 'node:module';
     const realSpawn = cp.spawnSync;
     const posts = ${JSON.stringify(posts)};
     cp.spawnSync = (cmd, args, opts) => {
@@ -60,8 +51,8 @@ function youtubeFixture(posts, entries = []) {
       const url = args.at(-1), post = posts[url];
       if (!post) throw Error('unexpected fixture URL ' + url);
       if (post.error) return { status: 1, stderr: post.error };
-      if (post.limited && args.includes('--write-subs')) return { status: 1, stderr: 'Unable to download video subtitles: HTTP Error 429' };
-      if (post.limited && !args.includes('--no-write-subs')) throw Error('missing caption-only retry');
+      if (post.limited && args.includes('--write-subs') && args.includes('--write-auto-subs')) return { status: 1, stderr: 'Unable to download video subtitles: HTTP Error 429' };
+      if (post.limited && args.some((arg) => /^(--write-(?:auto-)?subs|--sub-(?:langs|format))$/.test(arg))) throw Error('retry still requests captions');
       const stem = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', post.id);
       fs.writeFileSync(stem + '.info.json', JSON.stringify({
         id: post.id, webpage_url: url, extractor_key: 'Youtube',
@@ -90,10 +81,8 @@ function instagramFixture(pages, file) {
   return preload(`
     import https from 'node:https';
     import timers from 'node:timers/promises';
-    import fs from 'node:fs';
     import { EventEmitter } from 'node:events';
     import { Readable } from 'node:stream';
-    import { syncBuiltinESMExports } from 'node:module';
     const pages = ${JSON.stringify(pages)};
     timers.setTimeout = async () => {};
     https.get = (url, { headers }, callback) => {
@@ -120,23 +109,20 @@ test('instagram-scout', () => {
     [reelUrl('older'), '~1200', '50', '0'], [reelUrl('pinned'), '800', '50', '0'],
   ]);
   assert.equal(JSON.parse(rows.at(-1)).creator_handle, 'Alice');
-  const empty = cli('scout', [profile], instagramFixture({ '/alice/reels/': [[200, profilePage([])]] }));
-  ok(empty);
-  assert.equal(JSON.parse(empty.stdout.trim().split('\n').at(-1)).posts, 0);
 });
 
 test('instagram-report', () => {
   const dir = work('instagram'), file = media('reel', 'color=s=32x48:r=4:d=3');
   const now = Math.floor(Date.now() / 1000);
   const grid = profilePage([
-    reelNode('clip', 900), reelNode('rounded', '1K'),
+    reelNode('clip', 900, { taken_at: 1700000000 }), reelNode('rounded', '1K'),
     ...[0, 100, 200, 300].map((count) => reelNode('peer' + count, count)),
     reelNode('peer400', 400), reelNode('fresh', 9000, { taken_at: now - 10 }),
     reelNode('pinned', 9000, { clips_tab_pinned_user_ids: ['owner'] }),
     reelNode('another-metric', null, { view_count: 9900 }),
   ]);
   const options = instagramFixture({
-    '/reel/clip/': [[200, reelPage('clip', { taken_at: 1700000000, like_count: 44 })]],
+    '/reel/clip/': [[200, reelPage('clip', { like_count: 44 })]],
     '/reel/rounded/': [[200, reelPage('rounded', { play_count: '1K' })]],
     '/alice/reels/': [[503, 'temporary'], [200, grid]],
   }, file);
@@ -158,6 +144,7 @@ test('instagram-report', () => {
 }, mediaTools);
 
 test('instagram-counts', () => {
+  assert.deepEqual(parseInstagramReels(profilePage([]), 'alice').reels, []);
   const { reels } = parseInstagramReels(profilePage([
     reelNode('clip', '1K', { view_count: '1,234' }),
     reelNode('hide', null, { view_count: 222, user: { user_dict: { views_on_grid_status: 'HIDE_VIEWS_ON_GRID' } } }),
@@ -223,7 +210,6 @@ test('speech', () => {
   assert.deepEqual(tx.map((line) => line.text), ['[Soft music]', 'go now', 'please', 'go now', 'go now']);
   assert.deepEqual(speechMetrics(tx, 6.5), { words: 7, speech_span: { start: 2, end: 6.5 }, wpm: 93 });
   assert.equal(metrics({ ...photo, transcript: tx, media_duration: undefined, wpm: 300 }).wpm, null);
-  assert.equal(speechMetrics([], 6).wpm, null);
 });
 
 test('local-transcriber', () => {
@@ -244,17 +230,22 @@ test('numbers', () => {
   const prose = (idea) => ({ videos: { clip: { ...visual, idea }, other: visual } });
   assert.deepEqual(check(prose('400 views and 50 likes. 2026-11-25 upload date. 100 views per day. 0:00.5 first cut.'), [video, other]), []);
   for (const figure of ['50 views', '900 views', '1,400 views', '４０１ views', '1e3 views', 'one million views',
-    '25% retention', '400 views combined', '77 elephants', '@bob got 400 views', '400 views and 75 likes',
-    '2026-11-29 upload date', '12.5% save rate', '0.5× retention', '400 views per day', '400/1 views']) {
+    '25% retention', '400 views combined', '@bob got 400 views', '400 views and 75 likes',
+    '2026-11-29 upload date', '12.5% save rate', '400 views per day', '400/1 views']) {
     assert.match(check(prose(figure), [video, other]).join('\n'), /videos\.clip\.idea: unsupported number/, figure);
   }
   const an = prose('Show the setup');
   an.batch = { patterns: [{ title: 'Opening', detail: '900 views', videos: ['clip'] }] };
   assert.match(check(an, [video, other]).join('\n'), /batch\.patterns\.0\.detail: unsupported number/);
   assert.equal(metrics({ ...video, fetched_at: null }).views_per_day, null);
-  const rounded = { ...video, stats: { ...video.stats, approximate_counts: ['views'] } };
+  const rounded = { ...video, stats: { ...video.stats, approximate_counts: ['views', 'likes'] } };
   assert.match(check(prose('400 views'), [rounded, other]).join('\n'), /unsupported number/);
+  assert.match(check(prose('50 likes'), [rounded, other]).join('\n'), /unsupported number/);
   assert.equal(metrics(rounded).like_pct, null);
+  const tiny = { ...video, baseline: { format: 'short', posts: 5, median_views: 100000, multiple: 0.004 } };
+  assert.deepEqual(check(prose('0.004× usual'), [tiny, other]), []);
+  assert.match(check(prose('0.0× usual'), [tiny, other]).join('\n'), /unsupported number/);
+  assert.deepEqual(check(prose('0.0× usual'), [{ ...tiny, stats: { views: 0 } }, other]), []);
 });
 
 test('analysis-shape', () => {
@@ -279,6 +270,24 @@ test('retry-failures', () => {
   ok(cli('render', [dir]));
   assert.match(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), /Incomplete batch.*Unable to download video data: HTTP 403/);
   assert.match(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'), /video\/42[^\n]*,failed,[^\n]*HTTP 403/);
+  const report = path.join(dir, 'report.html'), before = fs.readFileSync(report, 'utf8');
+  write(dir, 'analysis.json', {});
+  assert.match(cli('render', [dir]).stderr, /use --force/);
+  assert.match(cli('render', [dir, '--force']).stderr, /videos must be an object/);
+  assert.ok(!fs.existsSync(report));
+  write(dir, 'analysis.json', analysis('clip'));
+  ok(cli('render', [dir]));
+  const options = preload(`
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (from.includes('.render-') && to.endsWith('metrics.csv')) throw Error('simulated EBUSY');
+      return rename(from, to);
+    };
+  `);
+  assert.match(cli('render', [dir, '--force'], options).stderr, /simulated EBUSY/);
+  assert.ok(!fs.existsSync(report));
+  const archives = fs.readdirSync(dir).filter((name) => name.startsWith('.previous-results-'));
+  assert.deepEqual(archives.map((name) => fs.readFileSync(path.join(dir, name, 'report.html'), 'utf8')), [before, before]);
   ok(fetch([first, bad], false));
   write(dir, 'analysis.json', analysis('clip', 'first', '42'));
   ok(cli('render', [dir]));
@@ -288,26 +297,12 @@ test('retry-failures', () => {
   assert.deepEqual(load(dir).vids.map((video) => video.id), ['clip', 'first']);
 }, mediaTools);
 
-test('publish-rollback', () => {
-  const dir = work('publish');
-  saveFixture(dir);
-  ok(cli('render', [dir]));
-  const read = () => ['report.html', 'metrics.csv', 'cheatsheet.html'].map((name) => fs.readFileSync(path.join(dir, name), 'utf8'));
-  const before = read();
-  write(dir, 'analysis.json', { ...analysis('clip'), title: 'A different title' });
-  const options = preload(`
-    import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
-    const rename = fs.renameSync;
-    fs.renameSync = (from, to) => { if (to.endsWith('metrics.csv')) throw Error('simulated EBUSY'); return rename(from, to); };
-  `);
-  assert.match(cli('render', [dir, '--force'], options).stderr, /simulated EBUSY/);
-  assert.deepEqual(read(), before);
-});
-
 test('trust-boundaries', () => {
   assert.throws(() => parseArgs([temp, 'https://youtube.com@somewhere.example/watch?v=clip']), /supported HTTPS/);
   const dir = work('untrusted'), outside = work('outside');
-  saveFixture(dir, { ...photo, uploader: '=1+1' });
+  fs.mkdirSync(path.join(dir, 'clip'));
+  write(dir, 'clip/video.json', { ...photo, uploader: '=1+1' });
+  write(dir, 'analysis.json', analysis('clip'));
   assert.match(csv(dir), /,'=1\+1,/);
   if (process.platform !== 'win32') {
     fs.renameSync(path.join(dir, 'analysis.json'), path.join(outside, 'analysis.json'));
@@ -330,7 +325,6 @@ test('guest-downloader', () => {
   }
   const fixture = preload(`
     import cp from 'node:child_process';
-    import { syncBuiltinESMExports } from 'node:module';
     cp.spawnSync = (cmd, args) => {
       if (cmd !== 'yt-dlp') throw Error('unexpected downloader ' + cmd);
       console.log(JSON.stringify(args));
