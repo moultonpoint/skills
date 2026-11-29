@@ -590,9 +590,10 @@ regression('H1 cookie-free fetch and scout', async () => {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-      for (const home of homes) {
+      for (const [index, home] of homes.entries()) {
         requests.length = 0;
-        const args = downloaderArgs(['--simulate'], home);
+        const output = path.join(dir, 'strict-loopback-' + index + '.mp4');
+        const args = downloaderArgs(['-o', output], home);
         const local = `http://127.0.0.1:${server.address().port}/public`;
         const proc = spawn('yt-dlp', [...args.slice(0, -2), '--add-header', 'Cookie:synthetic_input=1',
           '--add-header', 'Authorization:synthetic', '--', local]);
@@ -600,6 +601,7 @@ regression('H1 cookie-free fetch and scout', async () => {
         proc.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
         const [status] = await once(proc, 'close');
         verify(() => assert.equal(status, 0, stderr));
+        verify(() => assert.equal(fs.readFileSync(output, 'utf8'), 'xyz'));
         verify(() => assert.ok(requests.some(([url]) => url === '/public') && requests.some(([url]) => url === '/clip.mp4')));
         verify(() => assert.ok(requests.every(([, cookie, auth]) => !cookie && !auth), `${home} sent ${JSON.stringify(requests)}`));
       }
@@ -695,6 +697,7 @@ function instagramFixture(pages, media) {
       } });
       const [status, html] = pages[target.pathname]?.shift() ?? [target.hostname === 'video.cdninstagram.com' ? 200 : 404, ''];
       response.statusCode = status;
+      response.headers = { 'set-cookie': ['synthetic_guest=1; Path=/'] };
       queueMicrotask(() => callback(response));
       const req = new EventEmitter();
       req.setTimeout = () => {};

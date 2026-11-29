@@ -259,7 +259,9 @@ export function checkAnalysisNumbers(analysis, vids, measure, displayMultiple) {
       source: [video.caption, ...(video.transcript ?? []).map((line) => line.text), (video.transcript ?? []).map((line) => line.text).join(' ')].map(normalize) };
   });
   // Each numeric token needs an exact or display-rounded match to a named field or a defined
-  // calculation on scoped rows. Units and surrounding words select the metric; unlabeled
+  // calculation on scoped rows. Rounding uses the written precision after any unit or magnitude
+  // conversion. Multiples also accept the report's display, including its <0.01× label. Dates
+  // match the whole calendar day. Range/list endpoints are checked separately after sharing a unit. Units and surrounding words select the metric; unlabeled
   // tokens never borrow unrelated values. Patterns use cited IDs, video fields use that video,
   // and batch text uses the run, narrowed by named handles. A quoted substring of those rows'
   // source text is evidence for what was said, independent of the post's metrics.
@@ -278,7 +280,8 @@ export function checkAnalysisNumbers(analysis, vids, measure, displayMultiple) {
           const other = tokens.filter((item) => item !== token);
           if (token.kind === 'videos' && other.length && checkToken(token, local.filter((row) => other.every((item) => checkToken(item, [row]))))) continue;
           const sources = [...new Set(evidenceFor(local, token.kind).map(({ source }) => source))];
-          const expected = sources.length ? sources.join(', ') : token.kind?.replaceAll('_', ' ') ?? 'name the metric';
+          const uncertain = token.value == null || Number.isNaN(token.value);
+          const expected = uncertain ? 'unrecognized quantity' : sources.length ? sources.join(', ') : token.kind?.replaceAll('_', ' ') ?? 'name the metric';
           problems.push(`${path}: "${token.label}" has no supporting number in this run's video.json data (${expected})`);
         }
       }

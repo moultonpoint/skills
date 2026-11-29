@@ -121,14 +121,14 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
   return out.length ? out : checkAnalysisNumbers(an, vids, (v) => metrics(v, an.date), fx);
 }
 
-const vsNormal = (b) => {
-  const usual = b?.multiple != null
+const vsNormal = (v) => {
+  const b = v.baseline;
+  const usual = mult(v) != null
     ? `Their usual is the middle of ${esc(b.posts)} other ${b.source === 'Instagram public Reels grid' ? 'reels from the public grid' : 'recent posts'}${b.from ? ` since ${day(b.from)}` : ''}.`
     : `No usual to compare${b?.error ? `: ${esc(b.error)}` : ''}.`;
   return usual + (b?.undated_posts && b.source === 'Instagram public Reels grid'
     ? ` ${esc(b.undated_posts)} of these reels have no upload date, so their freshness is unknown.` : '');
 };
-
 
 // Shots with no frame on the sheet (the 48-frame cap spreads frames evenly, so short shots can be skipped).
 export const unframed = (v) => { const e = [0, ...v.shots.cuts, v.duration], t = v.frames.sheet.times;
@@ -271,7 +271,7 @@ function videoCard(v, a, dir, frame, board, asOf, pos) {
 <p class="verdict">${m != null ? `<b>${mx(v)}</b><span>their usual views (${num(b.median_views)})</span>` : '<b class="none">No usual to compare</b>'}</p></header>
 ${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, opening frames${hookTimes[0] != null ? ` at ${hookTimes.join(', ')} seconds` : ''}">${strip}</div>${cut.size ? `<figcaption class="note">Marked: first sampled frame after a cut.</figcaption>` : ''}</figure>` : ''}
 <div class="cols">
-<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v.baseline)}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
+<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v)}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
 ${n(b.posts_per_week) != null ? `<p class="base">They post about ${b.posts_per_week === 1 ? 'once' : `${esc(b.posts_per_week)} times`} a week.</p>` : ''}${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}
 ${v.promo_signals?.length ? `<p class="flag">Caption has a link or disclosure tag (check before calling it paid): ${esc(v.promo_signals.join(', '))}</p>` : ''}</div>
 <div class="read">
@@ -286,7 +286,7 @@ ${rows ? `<h3>The opening</h3><dl class="hookrows">${rows}</dl>` : ''}
 <section><h3>Storytelling structure</h3>${timeline(v, beats)}<ol class="beats">${beats.map((b, i) => `<li><span class="n">${i + 1}</span><span class="t">${esc(b.t)}</span><span>${figures(esc(curly(b.beat)))}</span></li>`).join('')}</ol></section>
 <div class="tfi"><section><h3>Topic</h3>${prose(a.topic)}</section><section><h3>Format</h3>${prose(a.format)}</section><section><h3>Idea</h3>${prose(a.idea)}</section></div>
 <section><h3>Layout</h3>${prose(a.layout)}</section>
-${b.outliers?.length ? `<section><h3>Their other hits lately</h3><ol class="hits">${b.outliers.map((o) => `<li><b>${esc(Number.isFinite(Number(o.multiple)) ? fx(Number(o.multiple)) : o.multiple)}</b><span>${ext(o.url, esc(o.title || 'Untitled post'))}<small>${num(o.views)} views${o.date ? ` · ${day(o.date)}` : ''}</small></span></li>`).join('')}</ol></section>` : ''}
+${b.outliers?.length ? `<section><h3>Their other hits in the comparison set</h3><ol class="hits">${b.outliers.map((o) => `<li><b>${esc(Number.isFinite(Number(o.multiple)) ? fx(Number(o.multiple)) : o.multiple)}</b><span>${ext(o.url, esc(o.title || 'Untitled post'))}<small>${num(o.views)} views${o.date ? ` · ${day(o.date)}` : ''}</small></span></li>`).join('')}</ol></section>` : ''}
 ${v.transcript.length ? `<details><summary>Full transcript (${esc(v.transcript_source)})</summary><p class="tx">${v.transcript.map((l) => `<i>${mmss(l.start)}</i> ${esc(l.text)}`).join(' ')}</p></details>` : ''}
 ${sheet ? `<details><summary>Contact sheet: ${v.frames.sheet.times.length} frames for ${esc(v.shots.count)} shots</summary><p class="tx">Left to right at ${v.frames.sheet.times.map(mmss).join(' ')}${unframed(v) ? `. ${plural(unframed(v), 'short shot has', 'short shots have')} no frame (48-frame cap).` : ''}</p><figure>${sheet}</figure></details>` : ''}
 </div></div>
@@ -327,7 +327,7 @@ function board(vids, an, hooks, label, asOf) {
   const head = `<div class="bhead" aria-hidden="true"><span>Video</span><span>Opening line</span><span class="axis">${ticks}</span><span>vs usual</span></div>`;
   // Past 15 videos, the top 10 and bottom 5 stay in view and the middle folds away.
   const list = vids.length > 17 ? `<ol>${rows.slice(0, 10).join('')}</ol><details class="more"><summary>Show the middle ${vids.length - 15}</summary><ol start="11">${rows.slice(10, -5).join('')}</ol></details><ol start="${vids.length - 4}">${rows.slice(-5).join('')}</ol>` : `<ol>${rows.join('')}</ol>`;
-  return `<section class="board" id="overview">${hd(an.headlines, 'board', 'Views against each creator’s usual')}<p class="note">1× is ${whose} usual views: the middle of their recent posts. Bars right of it got more, grey bars left of it fewer; the shaded band (±10%) is too close to call. Log scale.${groups.size > 1 ? ' Ranks are within each creator and comparison source.' : ''}${vids.some((v) => vids.some((w) => creatorLabel(v) && creatorLabel(w) === creatorLabel(v) && n(w.baseline?.median_views) != null && n(v.baseline?.median_views) != null && w.baseline.median_views !== v.baseline.median_views)) ? ' Each video’s usual leaves that video out, so it can differ a little between videos.' : ''}${vids.some((v) => metrics(v, asOf).engagement_counts % 4) ? ' * Some counts not reported.' : ''}</p><div class="rows" style="--b0:${pct(X(0.9))};--b1:${pct(X(BEAT))};--one:${pct(one)}">${head}${list}</div>${LIMITS}${HOWTO}</section>`;
+  return `<section class="board" id="overview">${hd(an.headlines, 'board', 'Views against each creator’s usual')}<p class="note">1× is ${whose} usual views: the middle of their eligible comparison posts. Bars right of it got more, grey bars left of it fewer; the shaded band (±10%) is too close to call. Log scale.${groups.size > 1 ? ' Ranks are within each creator and comparison source.' : ''}${vids.some((v) => vids.some((w) => creatorLabel(v) && creatorLabel(w) === creatorLabel(v) && n(w.baseline?.median_views) != null && n(v.baseline?.median_views) != null && w.baseline.median_views !== v.baseline.median_views)) ? ' Each video’s usual leaves that video out, so it can differ a little between videos.' : ''}${vids.some((v) => metrics(v, asOf).engagement_counts % 4) ? ' * Some counts not reported.' : ''}</p><div class="rows" style="--b0:${pct(X(0.9))};--b1:${pct(X(BEAT))};--one:${pct(one)}">${head}${list}</div>${LIMITS}${HOWTO}</section>`;
 }
 
 // One stylesheet serves every report shape; each report keeps only the rules whose classes it uses.
