@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
@@ -279,6 +279,37 @@ for (const options of [['--no-playlist'], ['--flat-playlist']]) {
 assert.deepEqual([0, 1, 2].map(n => batchStatus(n, 2)), [0, 3, 1]);
 assert.throws(() => run('analyze-missing-command', []), /analyze-missing-command not found; install it/);
 assert.throws(() => run(process.execPath, ['-e', 'console.error("first diagnostic");process.exit(1)']), /first diagnostic/);
+{
+  const calls = [];
+  const tooMany = new Error("yt-dlp: ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests");
+  const warning = downloadWithCaptions((flags) => {
+    calls.push(flags);
+    if (flags.includes('--write-subs')) throw tooMany;
+  }, true);
+  assert.match(warning, /HTTP 429/);
+  assert.equal(calls.length, 2, 'subtitle rate limiting retries only the media, once');
+  assert.deepEqual(calls[1], ['--no-write-subs', '--no-write-auto-subs']);
+  assert.throws(() => downloadWithCaptions(() => { throw tooMany; }, false), /429/);
+  assert.throws(() => downloadWithCaptions(() => { throw new Error('video download failed HTTP 429'); }, true), /video download failed/);
+  const info = { id: 'abcd', webpage_url: 'https://www.youtube.com/watch?v=abcd' };
+  const direct = 'https://www.youtube.com/shorts/abcd', alias = 'https://youtu.be/abcd';
+  assert.equal(isYoutubeShort(info, direct, [], 180), true);
+  assert.equal(isYoutubeShort(info, alias, [{ id: 'abcd' }], 60), true);
+  assert.equal(isYoutubeShort(info, alias, [{ id: 'efgh' }], 60), false);
+  assert.equal(isYoutubeShort(info, direct, [{ id: 'abcd' }], 1021), false, 'a long video never qualifies, even through a Shorts URL');
+  const longDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-long-'));
+  try {
+    fs.mkdirSync(path.join(longDir, '1'));
+    fs.writeFileSync(path.join(longDir, '1', 'video.json'), JSON.stringify({
+      ...vid, platform: 'Youtube', duration: 1021, baseline: { multiple: 9, median_views: 100, posts: 20 }, transcript_note: warning,
+    }));
+    fs.writeFileSync(path.join(longDir, 'analysis.json'), JSON.stringify({ videos: { 1: GOOD } }));
+    const report = render(longDir);
+    assert.match(report, /YouTube video exceeds Shorts length/);
+    assert.match(report, /YouTube subtitle request returned HTTP 429/);
+    assert.doesNotMatch(report, />9×<|>9\.0×</, 'legacy long YouTube videos render without their Shorts score');
+  } finally { fs.rmSync(longDir, { recursive: true }); }
+}
 
 const tracks = fs.mkdtempSync(path.join(dir, '.captions-'));
 const track = (name, data) => fs.writeFileSync(path.join(tracks, name), data);

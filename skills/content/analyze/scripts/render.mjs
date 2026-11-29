@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // 999,950 rounds to 1.0M, not 1000.0K.
@@ -233,6 +234,7 @@ ${n(b.posts_per_week) != null ? `<p class="base">They post about ${b.posts_per_w
 ${v.promo_signals?.length ? `<p class="flag">Caption has a link or disclosure tag (check before calling it paid): ${esc(v.promo_signals.join(', '))}</p>` : ''}</div>
 <div class="read">
 <p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : 'none'}</b></span>${x.first_word_s != null ? `<span>First word <b>${secs(x.first_word_s)}</b></span><span>Words in first 3 s <b>${x.words_first_3s}</b></span>` : '<span>No transcript</span>'}</p>
+${v.transcript_note ? `<p class="note">${esc(v.transcript_note)}</p>` : ''}
 ${h.text_on_screen ? `<p class="onscreen"><span class="k">On screen</span>${esc(h.text_on_screen)}</p>` : ''}
 ${a.steal?.length && board ? `<section class="steal"><h3>What to take</h3>${list(a.steal, 'ol')}</section>` : ''}
 ${rows ? `<h3>The opening</h3><dl class="hookrows">${rows}</dl>` : ''}
@@ -438,6 +440,7 @@ export function load(dir) {
     if (!/^[\w-]+$/.test(entry.name)) throw new Error('invalid video directory: ' + entry.name);
     const v = JSON.parse(readInside(dir, entry.name, 'video.json'));
     if (v?.id !== entry.name) throw new Error('video id must match directory: ' + entry.name);
+    if (v.platform === 'Youtube' && v.duration > YOUTUBE_SHORT_MAX_SECONDS) v.baseline = { error: 'YouTube video exceeds Shorts length' };
     vids.push(v);
   }
   const problems = check(an, vids);

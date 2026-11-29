@@ -201,11 +201,22 @@ export function channelEntries(list, cookies) {
   return best;
 }
 
-function baseline(info, cookies) {
+export const YOUTUBE_SHORT_MAX_SECONDS = 180;
+
+export function isYoutubeShort(info, url, entries, duration) {
+  if (!(duration > 0 && duration <= YOUTUBE_SHORT_MAX_SECONDS)) return false;
+  return [url, info.webpage_url].some((link) => URL.canParse(link) && new URL(link).pathname.replace(/\/$/, '') === `/shorts/${info.id}`)
+    || entries.some((entry) => String(entry.id) === info.id);
+}
+
+function baseline(info, cookies, url, duration) {
+  const youtube = info.extractor_key === 'Youtube';
+  if (youtube && duration > YOUTUBE_SHORT_MAX_SECONDS) return { error: 'YouTube video exceeds Shorts length' };
   const list = channelUrl(info);
   if (!list) return { error: `no channel list for ${info.extractor_key}` };
   const best = channelEntries(list, cookies);
   if (!best.length) return { error: 'channel list fetch failed' };
+  if (youtube && !isYoutubeShort(info, url, best, duration)) return { error: 'not confirmed as a YouTube Short' };
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
 }
 
@@ -224,8 +235,8 @@ export function instagramComparison(info, reels, nowSec) {
   };
 }
 
-async function viewComparison(info, cookies, grids) {
-  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, cookies) };
+async function viewComparison(info, cookies, grids, url, duration) {
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, cookies, url, duration) };
   // yt-dlp maps the creator's username to channel; uploader can be a display name.
   const list = instagramReelsUrl(info.channel);
   try {
@@ -287,11 +298,25 @@ export function readTranscript(dir, media, transcribe) {
 
 const pctOf = (n, of, dp) => (typeof n === 'number' ? +(100 * n / of).toFixed(dp) : null);
 
+const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
+
+export function downloadWithCaptions(download, youtube) {
+  try {
+    download(captionArgs);
+    return undefined;
+  } catch (error) {
+    if (!youtube || !/Unable to download video subtitles[^\r\n]*(?:\b429\b|Too Many Requests)/i.test(error.message)) throw error;
+    download(['--no-write-subs', '--no-write-auto-subs']);
+    return 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable';
+  }
+}
+
 function downloadWithYtDlp(url, dir, cookies) {
-  const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '--write-subs', '--write-auto-subs',
-    '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
+  const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
-  run('yt-dlp', downloaderArgs(args, url, cookies));
+  const host = platform(url), youtube = host === 'youtube.com' || host === 'youtu.be';
+  if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
+  const transcript_note = downloadWithCaptions((subs) => run('yt-dlp', downloaderArgs([...args, ...subs], url, cookies)), youtube);
   const files = fs.readdirSync(dir);
   if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
   const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
@@ -299,13 +324,13 @@ function downloadWithYtDlp(url, dir, cookies) {
   const info = JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
   if (info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
   if (typeof info.id !== 'string' || !/^[\w-]+$/.test(info.id)) throw new Error(`unexpected video id ${JSON.stringify(info.id)}`); // it becomes a folder name
-  return { info, media: path.join(dir, media) };
+  return { info, media: path.join(dir, media), transcript_note };
 }
 
 async function build(url, dir, { keep, cookies, transcribe }, grids) {
   const reelId = !cookies && platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
   const output = reelId && path.join(dir, `${reelId}.mp4`);
-  const { info, media: mp4 } = reelId
+  const { info, media: mp4, transcript_note } = reelId
     ? { info: await downloadInstagramReel(reelId, output), media: output }
     : downloadWithYtDlp(url, dir, cookies);
   const { transcript, transcript_source } = readTranscript(dir, mp4, transcribe);
@@ -313,7 +338,7 @@ async function build(url, dir, { keep, cookies, transcribe }, grids) {
   const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
   const cuts = shotCuts(mp4);
   const fr = frames(mp4, cuts, dur, dir);
-  const { views, views_source, baseline: usual } = await viewComparison(info, cookies, grids);
+  const { views, views_source, baseline: usual } = await viewComparison(info, cookies, grids, url, dur);
   const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
@@ -326,7 +351,8 @@ async function build(url, dir, { keep, cookies, transcribe }, grids) {
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(dur / (cuts.length + 1)).toFixed(2), cuts },
-    frames: fr, transcript_source, transcript, ...speechMetrics(transcript),
+    frames: fr, transcript_source: !transcript.length && transcript_note ? `none: ${transcript_note}` : transcript_source,
+    transcript_note, transcript, ...speechMetrics(transcript),
   };
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
   for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
