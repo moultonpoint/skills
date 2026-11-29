@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { downloadInstagramReel, instagramReels, instagramReelsUrl, utcDate } from './instagram.mjs';
 
@@ -32,7 +32,11 @@ function publicLink(input) {
   if (youtubeId && /^[\w-]+$/.test(youtubeId)) return 'https://www.youtube.com/watch?v=' + youtubeId;
   url.search = '';
   url.hash = '';
-  if (host === 'instagram.com' || (host === 'tiktok.com' && /^\/@[\w.-]+\/video\/\d+\/?$/.test(url.pathname))) url.hostname = 'www.' + host;
+  if (host === 'instagram.com') url.hostname = 'www.' + host;
+  if (host === 'tiktok.com' && /^\/@[\w.-]+\/video\/\d+\/?$/.test(url.pathname)) {
+    url.hostname = 'www.' + host;
+    url.pathname = url.pathname.replace(/\/$/, '');
+  }
   return url.href;
 }
 
@@ -578,7 +582,13 @@ const exists = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 const statePath = (dir) => path.join(dir, 'fetch-results.json');
 
 export function readFetchResults(dir) {
-  return exists(statePath(dir)) ? JSON.parse(fs.readFileSync(statePath(dir), 'utf8')) : [];
+  if (!exists(statePath(dir))) return [];
+  const attempts = new Map();
+  for (const attempt of JSON.parse(fs.readFileSync(statePath(dir), 'utf8'))) {
+    const url = publicLink(attempt.url);
+    attempts.set(url, { ...attempt, url, id: attempt.id ?? attempts.get(url)?.id });
+  }
+  return [...attempts.values()];
 }
 
 function saveFetchResults(dir, attempts) {

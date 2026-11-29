@@ -185,7 +185,21 @@ test('frames-vfr', () => {
     '-vf', "setpts='if(eq(N,4),10,2*N)'", '-fps_mode', 'vfr', '-x264-params', 'bframes=3:b-adapt=0:scenecut=0',
   ]);
   ok(cli('fetch', [dir, photo.url], youtubeFixture({ [photo.url]: { id: 'clip', file } })));
-  assert.deepEqual(json(dir, 'clip/video.json').frames.hook.times, [0, 0, 0, 2, 2, 2]);
+  const times = json(dir, 'clip/video.json').frames.hook.times;
+  assert.deepEqual(times, [0, 0, 0, 2, 2, 2]);
+  const pixels = (input, filter) => {
+    const result = spawnSync('ffmpeg', ['-loglevel', 'error', '-i', input, '-vf', filter + ',scale=16:24,format=gray',
+      '-frames:v', '1', '-threads', '1', '-f', 'rawvideo', '-']);
+    ok(result);
+    assert.equal(result.stdout.length, 16 * 24);
+    return result.stdout;
+  };
+  const source = new Map([...new Set(times)].map((time) => [time, pixels(file, `select='eq(t,${time})'`)]));
+  for (const [i, time] of times.entries()) {
+    const tile = pixels(path.join(dir, 'clip/hook.jpg'), `crop=240:360:${i * 240}:0`);
+    const difference = tile.reduce((sum, pixel, j) => sum + Math.abs(pixel - source.get(time)[j]), 0);
+    assert.ok(difference / tile.length < 5, `tile ${i + 1} differs from the frame at ${time}s`);
+  }
   write(dir, 'analysis.json', analysis('clip'));
   assert.match(render(dir), /opening frames at 0, 0, 0, 2, 2, 2 seconds/);
 }, mediaTools);
@@ -260,10 +274,12 @@ test('analysis-shape', () => {
 test('retry-failures', () => {
   const dir = work('retry'), file = media('retry', 'color=s=32x48:r=4:d=3');
   const bad = 'https://www.tiktok.com/@alice/video/42', first = 'https://www.youtube.com/watch?v=first';
-  const fetch = (urls, fail) => cli('fetch', [dir, ...urls, '--replace'], youtubeFixture({
-    [photo.url]: { id: 'clip', file }, [first]: { id: 'first', file },
-    [bad]: fail ? { error: 'Unable to download video data: HTTP 403' } : { id: '42', file, info: { extractor_key: 'TikTok' } },
-  }));
+  const fetch = (urls, fail) => {
+    const post = fail ? { error: 'Unable to download video data: HTTP 403' } : { id: '42', file, info: { extractor_key: 'TikTok' } };
+    return cli('fetch', [dir, ...urls, '--replace'], youtubeFixture({
+      [photo.url]: { id: 'clip', file }, [first]: { id: 'first', file }, [bad]: post, [bad + '/']: post,
+    }));
+  };
   const mixed = fetch([photo.url, bad], true);
   assert.equal(mixed.status, 3, mixed.stderr);
   write(dir, 'analysis.json', analysis('clip'));
@@ -288,13 +304,20 @@ test('retry-failures', () => {
   assert.ok(!fs.existsSync(report));
   const archives = fs.readdirSync(dir).filter((name) => name.startsWith('.previous-results-'));
   assert.deepEqual(archives.map((name) => fs.readFileSync(path.join(dir, name, 'report.html'), 'utf8')), [before, before]);
+  const ledger = json(dir, 'fetch-results.json');
+  ledger[1].url += '/';
+  write(dir, 'fetch-results.json', ledger);
   ok(fetch([first, bad], false));
   write(dir, 'analysis.json', analysis('clip', 'first', '42'));
   ok(cli('render', [dir]));
-  assert.equal(fetch([bad], true).status, 1);
+  assert.equal(table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'))['42'].status, 'ok');
+  assert.equal(fetch([bad + '/'], true).status, 1);
   for (const name of ['report.html', 'cheatsheet.html', 'metrics.csv']) assert.ok(!fs.existsSync(path.join(dir, name)));
   assert.ok(fs.existsSync(path.join(dir, '42/video.json')));
+  assert.deepEqual(json(dir, 'fetch-results.json').filter((item) => item.url.startsWith(bad)).map(({ url, status }) => [url, status]), [[bad, 'failed']]);
   assert.deepEqual(load(dir).vids.map((video) => video.id), ['clip', 'first']);
+  ok(cli('render', [dir]));
+  assert.equal(table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'))['42'].status, 'failed');
 }, mediaTools);
 
 test('trust-boundaries', () => {
