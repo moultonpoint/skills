@@ -136,10 +136,10 @@ test('instagram-report', () => {
   write(dir, 'analysis.json', analysis('clip', 'rounded'));
   ok(cli('render', [dir]));
   const html = fs.readFileSync(path.join(dir, 'report.html'), 'utf8');
-  assert.match(html, /class="board"[^]*?4\.5×[^]*?900 plays/);
+  assert.match(html, /class="board"[^]*?4\.5×[^]*?900 plays · usual 200 plays[^]*?<\/section>/);
   assert.match(html, /@Alice · Nov 14, 2023/);
   const rows = table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'));
-  assert.deepEqual([rows.clip.plays, rows.clip.multiple, rows.clip.likes, rows.clip.comments, rows.clip.wpm], ['900', '4.5', '44', '0', '']);
+  assert.deepEqual([rows.clip.plays, rows.clip.usual_count, rows.clip.multiple, rows.clip.likes, rows.clip.comments, rows.clip.wpm], ['900', '200', '4.5', '44', '0', '']);
   assert.deepEqual([rows.rounded.plays, rows.rounded.upload_date, rows.rounded.plays_per_day, rows.rounded.multiple], ['1000', '', '', '']);
   const alias = 'https://WWW.INSTAGRAM.COM/reel/clip/?igsh=guest';
   const retry = cli('fetch', [dir, '--replace', alias], instagramFixture({ '/reel/clip/': [[503, 'temporary']] }));
@@ -204,7 +204,7 @@ test('yt-download-and-rank', () => {
   write(dir, 'analysis.json', analysis('clip', 'long', 'wide'));
   ok(cli('render', [dir]));
   const rows = table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'));
-  assert.deepEqual([rows.clip.multiple, rows.clip.rank, rows.long.multiple, rows.long.rank, rows.wide.multiple], ['4', '1', '', '', '']);
+  assert.deepEqual([rows.clip.multiple, rows.clip.usual_count, rows.clip.rank, rows.long.usual_count, rows.long.multiple, rows.long.rank, rows.wide.multiple], ['4', '200', '1', '', '', '', '']);
   assert.deepEqual(listingPeers([...peers, { id: 'bad', duration: 181 }, { id: 'unknown' }], 'Youtube'), peers);
 }, mediaTools);
 

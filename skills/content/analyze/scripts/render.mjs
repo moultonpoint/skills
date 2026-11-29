@@ -216,6 +216,7 @@ const observedCount = (x, key = 'views') => {
   return observation ? approx(num(observation.value), observation.approximate) : '';
 };
 const viewSummary = (x) => x.observations.views ? observedCount(x) + ' ' + x.view_label : '';
+const usualSummary = (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + x.baseline.view_metric;
 const lengthLabel = (x) => x.duration_s == null ? '' : mmss(x.duration_s);
 
 // A video's name in this report: its opening line, quoted when spoken, else the on-screen text or topic; cut to max characters.
@@ -303,7 +304,8 @@ export function scale(ms) {
 function board(vids, an, hooks, label) {
   const facts = (v) => {
     const x = metrics(v);
-    return [viewSummary(x), ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
+    const usual = usualSummary(x);
+    return [viewSummary(x), usual && 'usual ' + usual, ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
   if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">Comparison scores are unavailable for these videos.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}</section>`;
@@ -428,7 +430,7 @@ a,summary{touch-action:manipulation}
 // Side by side: one row per video, the numbers a poster compares.
 function numbers(vids, label, an) {
   const cols = [['vs usual', (x) => x.multiple == null ? '' : fx(x.multiple)],
-    ['Usual count', (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + x.baseline.view_metric],
+    ['Usual count', usualSummary],
     ['Public count', viewSummary], ['Likes', (x) => observedCount(x, 'likes')], ['Comments', (x) => observedCount(x, 'comments')],
     ['Avg per day', (x) => x.views_per_day ?? x.plays_per_day], ['Length', lengthLabel], ['Avg shot (s)', (x) => x.avg_shot_s],
     ['First cut (s)', (x) => x.first_cut_s == null && x.shots != null ? 'none' : x.first_cut_s], ['wpm', (x) => x.wpm]];
@@ -461,7 +463,7 @@ export function load(dir) {
   return { dir, an, vids, failures };
 }
 
-const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'views', 'plays', 'count_source',
+const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'usual_count', 'views', 'plays', 'count_source',
   'likes', 'comments', 'shares', 'saves', 'age_days', 'views_per_day', 'plays_per_day', 'followers', 'like_pct', 'comment_pct',
   'share_pct', 'save_pct', 'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'wpm', 'sound', 'hashtags', 'opening_line',
   'opening_source', 'approximate_counts', 'estimated_metrics', 'status', 'failure_reason'];
@@ -470,7 +472,7 @@ const cell = (x) => { let t = x == null ? '' : String(x); if (/^[=+\-@\t\r]/.tes
 export function csv(dir, { an, vids, failures = [] } = load(dir)) {
   const { vids: sorted, ranks } = rankedVideos(vids);
   const rows = sorted.map((v) => { const x = metrics(v), h = an.videos[v.id]?.hook || {};
-    return { ...x, status: 'ok', count_source: v.stats?.views_source,
+    return { ...x, status: 'ok', usual_count: x.baseline.median_views, count_source: v.stats?.views_source,
       estimated_metrics: x.wpm != null && !v.transcript_words ? 'wpm' : '',
       id: v.id, rank: ranks.get(v.id), creator: v.uploader, creator_handle: v.creator_handle, url: v.url,
       upload_date: uploadDate(v.upload_date), approximate_counts: v.stats?.approximate_counts?.join(' '), hashtags: x.hashtags.join(' '),
