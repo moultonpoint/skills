@@ -265,7 +265,8 @@ test('local-transcriber', () => {
   assert.deepEqual(transcript_words, words);
   assert.deepEqual(speechMetrics(transcript, 4, transcript_words).speech_span, { start: 0.95, end: 1.64 });
   set(words.toReversed());
-  assert.throws(() => readTranscript(dir, 'unused.mp4', adapter), /invalid transcriber output/);
+  assert.throws(() => readTranscript(dir, 'unused.mp4', adapter),
+    (error) => error.message === 'Local transcription failed' && error.cause?.message.startsWith('invalid transcriber output'));
 });
 
 test('numbers', () => {
@@ -320,7 +321,7 @@ test('retry-failures', () => {
   assert.equal(mixed.status, 3, mixed.stderr);
   write(dir, 'analysis.json', analysis('clip'));
   ok(cli('render', [dir]));
-  assert.match(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), /Incomplete batch.*Unable to download video data: HTTP 403/);
+  assert.match(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), /Incomplete batch.*Public request failed \(HTTP 403\)/);
   assert.match(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'), /video\/42[^\n]*,failed,[^\n]*HTTP 403/);
   const report = path.join(dir, 'report.html'), before = fs.readFileSync(report, 'utf8');
   write(dir, 'analysis.json', {});
@@ -354,6 +355,24 @@ test('retry-failures', () => {
   assert.deepEqual(load(dir).vids.map((video) => video.id), ['clip', 'first']);
   ok(cli('render', [dir]));
   assert.equal(table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'))['42'].status, 'failed');
+
+  const mixedDir = work('transcription-failure'), adapter = path.join(work('external-adapter'), 'adapter.mjs');
+  fs.writeFileSync(adapter, "import './missing.mjs';");
+  const transcript = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSee my desk\n';
+  const transcription = cli('fetch', [mixedDir, photo.url, first, '--transcribe', adapter], youtubeFixture({
+    [photo.url]: { id: 'clip', file, captions: transcript }, [first]: { id: 'first', file },
+  }));
+  assert.equal(transcription.status, 3, transcription.stderr);
+  assert.ok(transcription.stderr.includes(adapter));
+  const an = analysis('clip');
+  an.videos.clip = { ...visual, hook: { spoken: 'See my desk' } };
+  write(mixedDir, 'analysis.json', an);
+  ok(cli('render', [mixedDir]));
+  for (const name of ['fetch-results.json', 'report.html', 'metrics.csv']) {
+    const exported = fs.readFileSync(path.join(mixedDir, name), 'utf8');
+    assert.ok(!exported.includes(adapter), name);
+    assert.match(exported, /Local transcription failed/);
+  }
 }, mediaTools);
 
 test('trust-boundaries', () => {

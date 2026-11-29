@@ -444,7 +444,8 @@ async function viewComparison(info, grids, media) {
   } catch (e) {
     // The public request pacing still applies. Retry once on the next reel, then report the failure.
     if (lookup && lookup.attempts < 2 && (e.status >= 500 || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(e.code))) lookup.retry = true;
-    return { ...instagramCounts(info), baseline: { error: `Instagram comparison unavailable: ${e.message}` } };
+    console.error(`Instagram comparison unavailable: ${e.message}`);
+    return { ...instagramCounts(info), baseline: { error: e.status ? `Instagram comparison unavailable: HTTP ${e.status}` : 'Instagram comparison unavailable' } };
   }
 }
 
@@ -487,12 +488,16 @@ export function readTranscript(dir, media, transcribe) {
   }
   // No captions (every Instagram Reel, music-only or non-English videos): keep the frames and stats, describe the hook from the screen.
   if (!transcribe) return { transcript: [], transcript_source: 'none: no English platform captions' };
-  const output = path.join(dir, 'transcript-words.json');
-  run(process.execPath, [transcribe, media, output]);
-  const { words } = JSON.parse(fs.readFileSync(output, 'utf8'));
-  if (!validWordTimings(words)) throw new Error('invalid transcriber output: expected ordered timestamped words');
-  fs.unlinkSync(output);
-  return { transcript: wordsToLines(words), transcript_words: words, transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
+  try {
+    const output = path.join(dir, 'transcript-words.json');
+    run(process.execPath, [transcribe, media, output]);
+    const { words } = JSON.parse(fs.readFileSync(output, 'utf8'));
+    if (!validWordTimings(words)) throw new Error('invalid transcriber output: expected ordered timestamped words');
+    fs.unlinkSync(output);
+    return { transcript: wordsToLines(words), transcript_words: words, transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
+  } catch (cause) {
+    throw new Error('Local transcription failed', { cause });
+  }
 }
 
 const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
@@ -584,12 +589,19 @@ const reports = ['metrics.csv', 'cheatsheet.html', 'report.html'];
 const exists = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 const statePath = (dir) => path.join(dir, 'fetch-results.json');
 
+function failureReason(message) {
+  if (message === 'Local transcription failed') return message;
+  const status = /\bHTTP (?:Error )?([45]\d\d)\b/i.exec(message)?.[1];
+  return status ? `Public request failed (HTTP ${status})` : 'Fetch failed';
+}
+
 export function readFetchResults(dir) {
   if (!exists(statePath(dir))) return [];
   const attempts = new Map();
   for (const attempt of JSON.parse(fs.readFileSync(statePath(dir), 'utf8'))) {
     const url = publicLink(attempt.url);
-    attempts.set(url, { ...attempt, url, id: attempt.id ?? attempts.get(url)?.id });
+    attempts.set(url, { ...attempt, url, id: attempt.id ?? attempts.get(url)?.id,
+      reason: attempt.status === 'failed' ? failureReason(attempt.reason) : undefined });
   }
   return [...attempts.values()];
 }
@@ -665,10 +677,8 @@ if (isMain(import.meta.url)) {
         console.log([v.id, v.uploader, count, score, v.transcript_source, v.shots.count + ' shots'].join('\t'));
       } catch (error) {
         failed++;
-        const reason = error.message.replace(/https?:\/\/[^\s"'<>]+/g, (value) => value.split(/[?#]/, 1)[0])
-          .replaceAll(outDir, '[run folder]');
-        Object.assign(attempt, { status: 'failed', reason });
-        console.error(`FAILED ${attempt.url}: ${attempt.reason}`);
+        Object.assign(attempt, { status: 'failed', reason: failureReason(error.message) });
+        console.error(`FAILED ${attempt.url}: ${error.message}`, error.cause?.message ?? '');
       }
       saveFetchResults(outDir, attempts);
     }
