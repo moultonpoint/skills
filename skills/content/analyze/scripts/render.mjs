@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
+import { checkAnalysisNumbers } from './analysis-numbers.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // 999,950 rounds to 1.0M, not 1000.0K.
@@ -108,7 +109,7 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
       else for (const id of p.videos) if (!byId.has(id)) out.push(`pattern "${p.title}" cites unknown video ${id}`);
     }
   }
-  return out;
+  return out.length ? out : checkAnalysisNumbers(an, vids, (v) => metrics(v, an.date), fx);
 }
 
 const vsNormal = (b) => (Number.isFinite(Number(b?.multiple)) && b?.multiple != null ? `Their usual is the middle of ${esc(b.posts)} other recent posts${b.from ? ` since ${day(b.from)}` : ''}` : `No usual to compare${b?.error ? `: ${esc(b.error)}` : ''}`);

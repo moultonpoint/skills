@@ -125,6 +125,22 @@ assert.equal(unframed({ duration: 30, shots: { cuts: [10, 11, 20] }, frames: { s
 assert.equal(probs({ topic: '', structure: [] }).length, 2, 'empty fields');
 assert.equal(probs({}, ['1', '2']).length, 1, 'fetched video left out');
 assert.equal(check({ videos: { 1: GOOD }, batch: { patterns: [{ title: 'p', detail: 'd', videos: ['9'] }] } }, [vid]).length, 1, 'unknown id');
+{
+  const measured = { ...vid, stats: { ...vid.stats, views: 999, likes: 52 }, baseline: { multiple: 2.57, median_views: 389, posts: 11 } };
+  const v2 = { ...vid, id: '2', baseline: { multiple: 4.21, median_views: 200, posts: 11 } };
+  const good = { videos: { 1: { ...GOOD, layout: '3 shots, with a cut at 10 s.' }, 2: GOOD },
+    tldr: ['The two videos got 2.6 to 4.2 times their usual views.', 'One video got 999 views and 52 likes.'],
+    headlines: { numbers: 'The median was 389 views' } };
+  assert.deepEqual(check(good, [measured, v2]), [], 'numbers can be traced to their proper metric, including rounded results and ranges');
+  for (const madeUp of ['999× usual', '999x usual', '1e3× usual', 'nine hundred and ninety-nine times usual',
+    '2.6 to 55 times their usual', '7.5% of views', '5.21% save rate', 'WPM was 999']) {
+    assert.match(check({ ...good, tldr: [madeUp] }, [measured, v2]).join(), /tldr\.0: .*no supporting number/, madeUp);
+  }
+  assert.match(check({ ...good, videos: { 1: { ...GOOD, idea: '1,000 views' }, 2: GOOD } }, [measured, v2]).join(),
+    /videos\.1\.idea: "1,000"/, 'another video’s count cannot support a per-video claim');
+  assert.match(check({ ...good, batch: { patterns: [{ title: 'Common opener', detail: 'Got 999 likes', videos: ['1'] }] } }, [measured, v2]).join(),
+    /batch\.patterns\.0\.detail: "999"/, 'the correct unit is required');
+}
 fs.mkdirSync(path.join(dir, '2')); fs.writeFileSync(path.join(dir, '2', 'video.json'), JSON.stringify({ ...vid, id: '2' }));
 assert.throws(() => render(dir), /2: fetched but missing/);
 assert.ok(html.includes('&lt;script&gt;x&lt;/script&gt;') && !html.includes('<script>x'), 'caption escaped');
@@ -168,8 +184,8 @@ assert.ok(noVh(h2) && noVh(cheatsheet(two)), 'no viewport units in the report or
   const hf = render(two); assert.ok(hf.includes('class="board flat"') && !hf.includes('class="bar"') && !hf.includes('class="lead"') && hf.includes('so they are not ranked') && !hf.includes('<th>vs usual</th>') && !/class="board flat"[^]*?<b>#1<\/b>[^]*?<\/section>/.test(hf), 'no usual for any video: no scale, no lead, no ranking claimed or shown, no empty multiple column');
   assert.ok(/<section class="foryou" id="take"[^]*do x/.test(hf) && !hf.includes('Best openings') && hf.includes('<b>Nov 1, 2026 @u1</b>'), 'unrated: the take box keeps its moves; videos are named by date, not by a rank they do not have'); fs.writeFileSync(v1, keep); }
 assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }, [vid]).join(), /headlines\.nope/);
-{ const an2 = JSON.parse(fs.readFileSync(path.join(two, 'analysis.json'))); fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, headlines: { board: 'One video beat its usual by 7×' } }));
-  const hh = render(two); assert.ok(hh.includes('<p class="kicker">Views against each creator’s usual</p><h2>One video beat its usual by 7×</h2>'), 'headline over the section label');
+{ const an2 = JSON.parse(fs.readFileSync(path.join(two, 'analysis.json'))); fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, headlines: { board: 'One video got 7.6× its usual' } }));
+  const hh = render(two); assert.ok(hh.includes('<p class="kicker">Views against each creator’s usual</p><h2>One video got 7.6× its usual</h2>'), 'headline over the section label');
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify(an2)); }
 { const v1 = path.join(two, '1', 'video.json'), v2 = path.join(two, '2', 'video.json'), k1 = fs.readFileSync(v1), k2 = fs.readFileSync(v2), even = { multiple: 1, median_views: 100, posts: 9 };
   fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: even })); fs.writeFileSync(v2, JSON.stringify({ ...JSON.parse(k2), baseline: even, stats: { ...vid.stats, views: 5000 } }));
@@ -181,8 +197,8 @@ assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }
   const hd = render(two);
   assert.ok(hd.includes('<b>Video 1</b>') && hd.includes('<b>Video 2</b>') && csv(two).split('\n')[1].startsWith('1,,u,'), 'unranked videos sharing a date go by "Video n", and the CSV leaves rank empty');
   fs.writeFileSync(v1, k1); fs.writeFileSync(v2, k2);
-  const an2 = JSON.parse(fs.readFileSync(path.join(two, 'analysis.json'))); fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, date: '2027-03-01', batch: { ...an2.batch, patterns: [{ ...an2.batch.patterns[0], test: 'Film 2x as many' }] } }));
-  for (const h of [render(two), cheatsheet(two)]) assert.ok(h.includes('<b>Shared pattern</b>Film <b class="fig">2×</b> as many') && h.includes('.tests :first-child{display:block}'), 'a test sets its title on its own line and keeps its bold figures inline');
+  const an2 = JSON.parse(fs.readFileSync(path.join(two, 'analysis.json'))); fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, date: '2027-03-01', batch: { ...an2.batch, patterns: [{ ...an2.batch.patterns[0], test: 'Test the opening that got 7.6x its usual' }] } }));
+  for (const h of [render(two), cheatsheet(two)]) assert.ok(h.includes('<b>Shared pattern</b>Test the opening that got <b class="fig">7.6×</b> its usual') && h.includes('.tests :first-child{display:block}'), 'a test sets its title on its own line and keeps its bold figures inline');
   assert.ok(/<small class="age">4\u00a0months\u00a0old<\/small>[^]*\.age\{color:var\(--band-mute\)\}|\.age\{color:var\(--band-mute\)\}[^]*<small class="age">4\u00a0months\u00a0old<\/small>/.test(render(two)) && cheatsheet(two).includes('<small class="age">4\u00a0months\u00a0old</small>'), 'an opening 60 days old or more shows its age on the sheet');
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ ...an2, date: '2026-00-10' }));
   assert.ok(render(two).includes('<p class="meta">2026-00-10 · '), 'an impossible date is shown as given, never as a guessed month');
