@@ -1,4 +1,4 @@
-import { frameEvidence, framedShots, numberFrom, shotEvidence } from './fetch.mjs';
+import { calendarDate, frameEvidence, framedShots, numberFrom, shotEvidence } from './fetch.mjs';
 
 const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
 const tens = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
@@ -76,10 +76,12 @@ function tokens(text) {
     const before = prose.slice(0, match.index), after = prose.slice(match.index + match[0].length);
     const { n, scale: suffix } = match.groups;
     if (/^\d{4}-|^[a-z]/i.test(n)) {
-      const date = new Date(n);
+      const pieces = n.toLowerCase().replace(/[.,]/g, '').split(/\s+/);
+      const month = months.findIndex((name) => [name, name.slice(0, 3)].includes(pieces[0]));
+      const date = calendarDate(month < 0 ? n : [pieces[2], String(month + 1).padStart(2, '0'), pieces[1].padStart(2, '0')].join('-'));
       return { match, kind: /\b(?:uploaded|published|posted)(?: on)?\s*$/i.test(before) ? 'upload'
         : /\b(?:fetched|recorded|captured)(?: on)?\s*$/i.test(before) ? 'fetch' : 'date',
-        value: Number.isNaN(+date) ? n : date.toISOString().slice(0, 10) };
+        value: date ?? n };
     }
     const clock = n.includes(':'), parts = n.split(':'), compact = suffix?.trim().toLowerCase();
     const raw = /^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(n) ? n.replaceAll(',', '') : compact ? n.replace(',', '.') : n;
@@ -103,7 +105,7 @@ function tokens(text) {
   return figures;
 }
 
-const asDate = (date) => typeof date === 'string' ? date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') : null;
+const asDate = (date) => calendarDate(date, { platform: true });
 function evidence(v, x) {
   const b = x.baseline, { cuts } = shotEvidence(v);
   const hook = frameEvidence(v, 'hook'), sheet = frameEvidence(v, 'sheet');
@@ -118,7 +120,7 @@ function evidence(v, x) {
     caption_time: cues.flatMap((line) => [line.start, line.end]).filter((time) => time <= x.duration_s),
     hook_time: hook, sheet_time: sheet, hook_frames: hook?.length, sheet_frames: sheet?.length,
     opening_window: hook && Math.min(3, x.duration_s), framed: framedShots(cuts, x.duration_s, sheet), frame_cap: sheet && 48,
-    fps: numberFrom('media_average_fps', v.media_average_fps, 'fps'), capture_fps: numberFrom('capture_fps', v.capture_fps, 'fps'),
+    fps: numberFrom('media_average_fps', v.media_average_fps, 'fps'),
     http: [...String(v.transcript_note ?? v.transcript_source ?? '').matchAll(/\bHTTP ([45]\d\d)\b/g)].map((m) => +m[1]),
     upload: asDate(v.upload_date), fetch: asDate(v.fetched_at), date: [asDate(v.upload_date), asDate(v.fetched_at), b.from],
   };
@@ -170,7 +172,8 @@ export function checkAnalysisNumbers(analysis, videos, measure, display) {
             && matches(token, local.filter((row) => row.values.multiple > 1.1).length, display);
           else if (token.kind === 'total_views') ok = local.length > 0 && local.every((row) => row.values.views != null)
             && matches(token, local.reduce((sum, row) => sum + row.values.views, 0), display, local.some((row) => approximate(row, 'views')));
-          else ok = /\b(?:same|one) (?:video|reel|short|post)\b/i.test(prose) ? subset.length > 0 : local.some((row) => individual(token, row));
+          else ok = handles.length <= 1 && (/\b(?:same|one) (?:video|reel|short|post)\b/i.test(prose)
+            ? subset.length > 0 : local.some((row) => individual(token, row)));
           if (!ok) problems.push(path + ': "' + token.match[0] + '" has no supporting number in this run\'s video.json data (' + (token.kind ?? 'name the metric').replaceAll('_', ' ') + ')');
         }
       }

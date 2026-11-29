@@ -24,6 +24,17 @@ export function platform(url) {
   return u.hostname.match(supportedHost)[1];
 }
 
+function publicLink(input) {
+  const host = platform(input), url = new URL(input);
+  const youtubeId = host === 'youtu.be' ? url.pathname.slice(1)
+    : host === 'youtube.com' && (url.pathname.match(/^\/shorts\/([\w-]+)\/?$/)?.[1] ?? url.searchParams.get('v'));
+  if (youtubeId && /^[\w-]+$/.test(youtubeId)) return 'https://www.youtube.com/watch?v=' + youtubeId;
+  url.search = '';
+  url.hash = '';
+  if (host === 'instagram.com' || (host === 'tiktok.com' && /^\/@[\w.-]+\/video\/\d+\/?$/.test(url.pathname))) url.hostname = 'www.' + host;
+  return url.href;
+}
+
 const strictTransportArgs = [
   '--no-plugin-dirs', '--downloader', 'native',
   '--plugin-dirs', fileURLToPath(new URL('./yt-dlp-plugins/', import.meta.url)),
@@ -262,7 +273,7 @@ export function nearestOpeningFrames(sourceTimes, duration) {
   for (let target = 0; target < Math.min(duration, OPENING_WINDOW_SECONDS); target += 0.5) {
     let best = null, distance = Infinity;
     for (const [index, time] of sourceTimes.entries()) {
-      if (!Number.isFinite(time)) continue;
+      if (!(time >= 0 && time < duration)) continue;
       const delta = Math.abs(Math.round((time - target) * 1e6));
       if (delta < distance) { best = { index, time }; distance = delta; }
     }
@@ -335,7 +346,7 @@ export function freshPost(entry, nowSec) {
 }
 
 export function baselineStats(entries, targetId, nowSec, views, { observedZeros = false } = {}) {
-  const ok = entries.filter((e) => eligiblePeer(e, targetId, nowSec, observedZeros));
+  const ok = entries.filter((e) => eligiblePeer(e, targetId, nowSec, observedZeros)).slice(0, 30);
   if (ok.length < MIN_COMPARISON_PEERS) return null;
   const med = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   const mv = med(ok.map((e) => e.view_count));
@@ -538,9 +549,6 @@ export function readTranscript(dir, media, transcribe) {
   return { transcript: wordsToLines(words), transcript_words: words, transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
 }
 
-const roundMetric = (value, dp) => value == null ? null : +value.toFixed(dp);
-const pctOf = (n, of, dp) => roundMetric(metricRate(numberFrom('platform interaction count', n, 'count'), of), dp);
-
 const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
 
 export function downloadWithCaptions(download, youtube) {
@@ -588,23 +596,20 @@ async function build(url, dir, { keep, transcribe }, grids) {
 
   const media = probeMedia(mp4);
   const platformDuration = numberFrom('duration', info.duration, 'duration');
-  const dur = media.duration ?? platformDuration;
-  if (!dur) throw new Error('video duration is unavailable');
-  const playback = media.duration ?? dur;
+  const playback = media.duration ?? platformDuration;
+  if (!playback) throw new Error('video duration is unavailable');
   const cuts = shotCuts(mp4, media.start).filter((time) => time < playback);
   const fr = frames(mp4, cuts, playback, media.start, dir);
   const { views, likes, comments, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
   const v = numberFrom('stats.views', views, 'count');
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
-    url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
+    url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: info.upload_date, duration: dur, platform_duration: platformDuration, media_duration: media.duration, media_width: media.width, media_height: media.height, media_average_fps: media.averageFps, caption: info.description || info.title,
+    upload_date: info.upload_date, duration: playback, platform_duration: platformDuration, media_duration: media.duration, media_width: media.width, media_height: media.height, media_average_fps: media.averageFps, caption: info.description || info.title,
     stats: { views: v, likes: numberFrom('like_count', likes, 'count'), comments: numberFrom('comment_count', comments, 'count'),
       ...countEvidence, shares: numberFrom('repost_count', info.repost_count, 'count'), saves: numberFrom('save_count', info.save_count, 'count') },
-    // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
-    rates: v ? { like_pct: pctOf(likes, v, 2), comment_pct: pctOf(comments, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
-    followers: info.channel_follower_count ?? null, fetched_at: new Date().toISOString().slice(0, 10),
+    followers: numberFrom('channel_follower_count', info.channel_follower_count, 'count'), fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(playback / (cuts.length + 1)).toFixed(2), cuts },
@@ -648,7 +653,7 @@ export function readFetchResults(dir) {
   return exists(statePath(dir)) ? JSON.parse(fs.readFileSync(statePath(dir), 'utf8')) : [];
 }
 
-export function saveFetchResults(dir, attempts) {
+function saveFetchResults(dir, attempts) {
   const staged = fs.mkdtempSync(path.join(dir, '.fetch-results-'));
   try {
     const file = path.join(staged, 'state.json');
@@ -668,7 +673,7 @@ export function lockRun(dir) {
 
 // Move any previous shareable files out of their public paths before starting a new fetch.
 // A failed fetch leaves its attempt status and the old evidence available for inspection.
-export function retireReports(dir) {
+function retireReports(dir) {
   const seen = reports.filter((name) => exists(path.join(dir, name)));
   if (!seen.length) return;
   const previous = fs.mkdtempSync(path.join(dir, '.previous-results-'));
@@ -733,10 +738,7 @@ if (isMain()) {
     unlock = lockRun(outDir);
     const previous = readFetchResults(outDir);
     const requested = new Map(urls.map((input) => {
-      const publicUrl = new URL(input);
-      // Share tracking parameter values belong to the person who copied the link.
-      for (const key of [...publicUrl.searchParams.keys()]) if (key !== 'v') publicUrl.searchParams.delete(key);
-      const url = publicUrl.href;
+      const url = publicLink(input);
       return [url, { input, id: previous.find((attempt) => attempt.url === url)?.id }];
     }));
     const attempts = [...previous.filter((attempt) => !requested.has(attempt.url)),
@@ -749,10 +751,12 @@ if (isMain()) {
       try {
         const v = await one(requested.get(attempt.url).input, outDir, opts, grids);
         Object.assign(attempt, { status: 'ok', id: v.id });
-        console.log(`${v.id}	${v.uploader}	${v.stats.views ?? '?'} views	${v.baseline.multiple ?? '?'}x usual	${v.transcript_source}	${v.shots.count} shots`);
+        console.log(`${v.id}	${v.uploader}	${v.stats.views ?? '?'} ${v.stats.view_metric ?? 'views'}	${v.baseline.multiple ?? '?'}x usual	${v.transcript_source}	${v.shots.count} shots`);
       } catch (error) {
         failed++;
-        Object.assign(attempt, { status: 'failed', reason: error.message });
+        const reason = error.message.replace(/https?:\/\/[^\s"'<>]+/g, (value) => value.split(/[?#]/, 1)[0])
+          .replaceAll(outDir, '[run folder]');
+        Object.assign(attempt, { status: 'failed', reason });
         console.error(`FAILED ${attempt.url}: ${attempt.reason}`);
       }
       saveFetchResults(outDir, attempts);

@@ -4,7 +4,7 @@
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { platform, channelListing, baselineStats, eligiblePeer, freshPost, listingPeers, numberFrom, tinyMultiple } from './fetch.mjs';
+import { platform, channelListing, baselineStats, eligiblePeer, freshPost, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple } from './fetch.mjs';
 import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 // A single video link belongs to fetch.mjs.
@@ -23,6 +23,7 @@ export function profileList(url) {
 export function rank(entries, nowSec, platform = 'TikTok') {
   const comparable = listingPeers(entries, platform);
   const batch = baselineStats(comparable, '', nowSec, null);
+  if (!batch || batch.posts <= MIN_COMPARISON_PEERS) return null;
   const posts = comparable.flatMap((entry, index) => {
     const id = entry.id ?? String(index);
     const views = numberFrom('entry.view_count', entry.view_count, 'count');
@@ -35,7 +36,7 @@ export function rank(entries, nowSec, platform = 'TikTok') {
       fresh: freshPost(entry, nowSec), url: [entry.webpage_url, entry.url].find((x) => /^https:\/\//.test(String(x))) ?? null,
       title: String(entry.title || entry.description || '').replace(/\s+/g, ' ').slice(0, 120) }];
   }).sort((a, b) => b.multiple - a.multiple);
-  return posts.length ? { median_views: batch?.median_views ?? null, posts } : null;
+  return { median_views: batch.median_views, posts };
 }
 
 const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };

@@ -1000,12 +1000,22 @@ regression('R3H1 the real YouTube extractor constructs no cookie before its firs
 });
 
 regression('R3H5 no published entry point suggests a signed-in session', () => {
-  for (const file of ['../README.md', '../SKILL.md', '../agents/openai.yaml', '../../../../README.md']) {
+  const files = ['../README.md', '../SKILL.md', '../agents/openai.yaml'];
+  if (fs.existsSync(new URL('../../../../.claude-plugin/plugin.json', import.meta.url))) files.push('../../../../README.md');
+  for (const file of files) {
     const contents = fs.readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(contents, /signed.in browser|cookies.from.browser|instagram (?:profiles? (?:aren.t|are not)|has no baseline)/i, file);
   }
 });
 
+function scoutFixture(url, entries) {
+  return cli('./scout.mjs', [url], withPreload(`
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    cp.spawnSync = () => ({ status: 0, stdout: ${JSON.stringify(JSON.stringify({ entries }))}, stderr: '' });
+    syncBuiltinESMExports();
+  `));
+}
 const round3Peers = Array.from({ length: 6 }, (_, i) => ({ id: 'p' + i, duration: 60, view_count: 100 }));
 function solid(name, input) {
   const file = path.join(dir, name + '.mp4');
@@ -1068,7 +1078,13 @@ regression('N5 probe and listing length both exclude long YouTube media', () => 
   const stale = { ...video, duration: 180, baseline: { format: 'short', posts: 6, median_views: 100, multiple: 10 } };
   const row = tableRows({ dir, vids: [stale], an: { videos: { target181: visual } } }).target181;
   assert.deepEqual([row.rank, row.multiple], ['', '']);
-  assert.ok(rank([...round3Peers, { duration: 1020, view_count: 1000 }], now, 'Youtube').posts.every((post) => post.views === 100));
+  const listingResult = scoutFixture('https://www.youtube.com/@alice', [...round3Peers, { id: 'long', duration: 1020, view_count: 1000 }]);
+  assert.equal(listingResult.status, 0, listingResult.stderr);
+  assert.doesNotMatch(listingResult.stdout, /\t1000\t/);
+  const short = fetchFixtureMedia('verified', solid('verified-short', 'color=black:s=32x48:r=4:d=3'), {
+    metadata: { view_count: 1000, channel_url: 'https://www.youtube.com/@alice' }, listing: [...round3Peers, { id: 'verified' }],
+  });
+  assert.equal(short.vids[0].baseline.multiple, 10);
 });
 regression('N6 final-shot contact tile and timestamp identify the same frame', () => {
   if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
@@ -1076,26 +1092,49 @@ regression('N6 final-shot contact tile and timestamp identify the same frame', (
   const output = fetchFixtureMedia('last-white', file);
   const video = output.vids[0];
   assert.deepEqual(video.shots.cuts, [0.96]);
-  assert.equal(video.frames.sheet.times.at(-1), 0.96);
   const crop = spawnSync('ffmpeg', ['-loglevel', 'error', '-i', path.join(output.dir, video.id, 'sheet.jpg'),
     '-vf', 'format=gray,crop=1:1:360:90', '-threads', '1', '-f', 'rawvideo', '-']);
   assert.equal(crop.status, 0, crop.stderr.toString());
   assert.ok(crop.stdout[0] > 240, 'second tile must show white');
+  assert.equal(video.frames.sheet.times.at(-1), 0.96);
   assert.match(render(output.dir, { ...output, an: { videos: { [video.id]: visual } } }), /0\.96 s/);
 });
 regression('N7 mixed failures are exported and failed replacements retire old reports', () => {
   if (!mediaTools) return 'ffmpeg or ffprobe unavailable';
-  const output = fetchFixtureMedia('survivor', solid('survivor', 'color=black:s=32x48:r=4:d=3'));
-  const link = 'https://www.tiktok.com/@alice/video/42';
-  const fail = withPreload("import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module'; cp.spawnSync = () => ({ status: 1, stderr: 'unable to download video data: HTTP 403' }); syncBuiltinESMExports();");
-  fs.writeFileSync(path.join(output.dir, 'analysis.json'), JSON.stringify({ videos: { survivor: visual } }));
-  assert.equal(cli('./render.mjs', [output.dir]).status, 0);
-  assert.equal(cli('./fetch.mjs', [output.dir, link, '--replace'], fail).status, 1);
-  assert.ok(!fs.existsSync(path.join(output.dir, 'report.html')));
-  const result = cli('./render.mjs', [output.dir]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(fs.readFileSync(path.join(output.dir, 'report.html'), 'utf8'), /Incomplete batch.*TikTok refused.*403/);
-  assert.match(fs.readFileSync(path.join(output.dir, 'metrics.csv'), 'utf8'), /alice\/video\/42[^\n]*,failed,[^\n]*HTTP 403/);
+  const media = solid('survivor', 'color=black:s=32x48:r=4:d=3');
+  const link = 'https://www.tiktok.com/@alice/video/42', success = 'https://www.youtube.com/watch?v=survivor';
+  const fetch = (output, urls, failTikTok) => cli('./fetch.mjs', [output, ...urls, '--replace'], withPreload(`
+    import fs from 'node:fs'; import cp from 'node:child_process'; import { syncBuiltinESMExports } from 'node:module';
+    const spawn = cp.spawnSync;
+    cp.spawnSync = (cmd, args, options) => {
+      if (cmd !== 'yt-dlp') return spawn(cmd, args, options);
+      const url = args.at(-1), tiktok = url.includes('tiktok.com'), id = tiktok ? '42' : 'survivor';
+      if (tiktok && ${failTikTok}) return { status: 1, stderr: 'unable to download video data: HTTP 403' };
+      const stem = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', id);
+      fs.writeFileSync(stem + '.info.json', JSON.stringify({ id, extractor_key: tiktok ? 'TikTok' : 'Youtube', webpage_url: url }));
+      fs.copyFileSync(${JSON.stringify(media)}, stem + '.mp4');
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    syncBuiltinESMExports();
+  `));
+  const output = path.join(dir, 'mixed-retry');
+  const mixed = fetch(output, [success, link], true);
+  assert.equal(mixed.status, 3, mixed.stderr);
+  const analyze = (videos) => fs.writeFileSync(path.join(output, 'analysis.json'), JSON.stringify({ videos }));
+  const exported = (file) => fs.readFileSync(path.join(output, file), 'utf8');
+  analyze({ survivor: visual });
+  assert.equal(cli('./render.mjs', [output]).status, 0);
+  assert.match(exported('report.html'), /Incomplete batch.*TikTok refused.*403/);
+  assert.match(exported('metrics.csv'), /alice\/video\/42[^\n]*,failed,[^\n]*HTTP 403/);
+  assert.equal(fetch(output, [link], false).status, 0);
+  analyze({ survivor: visual, 42: visual });
+  assert.equal(cli('./render.mjs', [output]).status, 0);
+  assert.equal(fetch(output, [link], true).status, 1);
+  assert.ok(!fs.existsSync(path.join(output, 'report.html')));
+  assert.ok(fs.existsSync(path.join(output, '42', 'video.json')), 'previous source evidence is retained');
+  assert.equal(cli('./render.mjs', [output]).status, 0);
+  assert.equal(load(output).vids.length, 1);
+  assert.match(exported('report.html'), /Incomplete batch.*TikTok refused.*403/);
 });
 regression('N8 ordinary rounding, range and count wording can render', () => {
   for (const statement of ['The like rate was 25%.', 'Likes reached 101.']) assert.deepEqual(perVideoNumber(statement, round3Rows[0]), []);
@@ -1156,10 +1195,14 @@ regression('N16 exact adapter timestamps survive grouping and must be ordered', 
 });
 regression('N17 scout filters unrounded ratios and identifies tiny positives', () => {
   const peers = round3Peers.map((peer) => ({ ...peer, view_count: 1000 }));
-  const t = rank([...peers, { id: 'edge', view_count: 1996 }, { id: 'tiny', view_count: 1 }], now);
+  const entries = [...peers, { id: 'edge', view_count: 1996 }, { id: 'tiny', view_count: 1 }];
+  const t = rank(entries, now);
   assert.equal(t.posts[0].multiple, 1.996);
   assert.equal(t.posts.filter((post) => post.multiple >= 2).length, 0);
-  assert.equal(fx(t.posts.at(-1).multiple), '<0.01×');
+  const listing = scoutFixture('https://www.tiktok.com/@alice', entries);
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.match(listing.stdout, /<0\.01x\t1\t/);
+  assert.match(listing.stdout, /"outliers":0/);
 });
 regression('N18 a known median is visible with a missing target count', () => {
   const video = testVideo({ stats: {}, baseline: { posts: 5, median_views: 100, error: 'target count unavailable' } });
