@@ -217,7 +217,7 @@ function videoCard(v, a, dir, frame, board, asOf, pos) {
   // Counts the platform didn't report are left out rather than listed as n/a.
   const stats = [...rows2.filter(([, val]) => val != null).map(([k, val, extra = '', raw, unit = '']) => [k, `${raw ? esc(val) + unit : num(val)}${extra}`]),
     ['Length', `${mmss(v.duration)}${n(b.median_duration_s) != null ? ` <small>usual ${mmss(b.median_duration_s)}</small>` : ''}`],
-    ['Shots', `${esc(v.shots.count)} <small>${esc(v.shots.avg_len_s)}\u00a0s avg</small>`], ...(v.transcript.length ? [['Pace', `${esc(v.wpm)}\u00a0<small>wpm</small>`]] : [])]
+    ['Shots', `${esc(v.shots.count)} <small>${esc(v.shots.avg_len_s)}\u00a0s avg</small>`], ...(x.wpm != null ? [['Pace', `${esc(x.wpm)}\u00a0<small>wpm</small>`]] : [])]
     .map(([k, x]) => `<div><dt>${k}</dt><dd>${x}</dd></div>`).join('');
   const beats = a.structure || [];
   const hookTimes = Array.isArray(v.frames?.hook?.times) ? v.frames.hook.times.slice(0, 6).map(n) : Array(6).fill(null);

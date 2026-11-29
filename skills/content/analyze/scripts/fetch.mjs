@@ -62,6 +62,19 @@ export function wordsToLines(words) {
   return out.map(({ n, ...l }) => l);
 }
 
+export function speechMetrics(transcript) {
+  let words = 0, start = Infinity, end = -Infinity;
+  for (const line of transcript) {
+    const spoken = line.text.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+    if (!spoken.length) continue;
+    words += spoken.length;
+    start = Math.min(start, line.start);
+    end = Math.max(end, line.end);
+  }
+  const span = end - start;
+  return { words, speech_span: span > 0 ? { start, end } : null, wpm: span > 0 ? Math.round(words * 60 / span) : null };
+}
+
 function shotCuts(mp4) {
   // A 0.2 threshold catches cuts that change only one pane of a split layout.
   const log = run('ffmpeg', ['-hide_banner', '-i', mp4, '-vf', "select='gt(scene,0.2)',showinfo", '-an', '-f', 'null', '-'], { stderr: true });
@@ -269,7 +282,7 @@ export function readTranscript(dir, media, transcribe) {
   if (!Array.isArray(words) || !words.every(x => typeof x?.w === 'string' && x.w.trim() && Number.isFinite(x.start) && Number.isFinite(x.end) && x.end >= x.start))
     throw new Error('invalid transcriber output: expected timestamped words');
   fs.unlinkSync(output);
-  return { transcript: wordsToLines(words), transcript_source: 'local transcriber' };
+  return { transcript: wordsToLines(words), transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
 }
 
 const pctOf = (n, of, dp) => (typeof n === 'number' ? +(100 * n / of).toFixed(dp) : null);
@@ -313,10 +326,8 @@ async function build(url, dir, { keep, cookies, transcribe }, grids) {
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(dur / (cuts.length + 1)).toFixed(2), cuts },
-    frames: fr, transcript_source, transcript,
-    words: transcript.reduce((n, l) => n + l.text.split(/\s+/).length, 0),
+    frames: fr, transcript_source, transcript, ...speechMetrics(transcript),
   };
-  video.wpm = Math.round(video.words / (dur / 60));
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
   for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
   return video;

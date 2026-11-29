@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseVtt, wordsToLines, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
@@ -28,6 +28,13 @@ assert.deepEqual(parseVtt('WEBVTT' + cue(0, 1, 'So') + cue(5, 6, 'So what now') 
 
 const lines = wordsToLines([{ w: ' a', start: 0, end: 0.2 }, { w: ' b', start: 0.3, end: 0.5 }, { w: ' c', start: 2, end: 2.2 }]);
 assert.deepEqual(lines, [{ start: 0, end: 0.5, text: 'a b' }, { start: 2, end: 2.2, text: 'c' }]); // pause splits
+assert.deepEqual(speechMetrics(lines), { words: 3, speech_span: { start: 0, end: 2.2 }, wpm: 82 }, 'WPM uses transcribed word times');
+assert.deepEqual(speechMetrics([
+  { start: 0, end: 9, text: '[Music]' }, { start: 10, end: 11, text: "Let's build." },
+  { start: 14, end: 15, text: 'A [laugh] test.' }, { start: 16, end: 30, text: '(Applause)' },
+]), { words: 4, speech_span: { start: 10, end: 15 }, wpm: 48 }, 'WPM uses the first to last speech span, with internal pauses');
+assert.deepEqual(speechMetrics([]), { words: 0, speech_span: null, wpm: null }, 'no transcript has no WPM');
+assert.deepEqual(speechMetrics([{ start: 2, end: 2, text: 'Word' }]), { words: 1, speech_span: null, wpm: null }, 'a zero-length timed span cannot supply WPM');
 
 // one frame mid-shot; a 10 s shot gets ~3 frames; capped and spread evenly
 assert.deepEqual(sheetTimes([2], 4), [1, 3]);
