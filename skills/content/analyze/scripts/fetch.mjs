@@ -623,26 +623,38 @@ export function lockRun(dir) {
   return () => fs.rmdirSync(lock);
 }
 
-export function retireReports(dir, force = true) {
-  let previous;
+export function retireReports(dir, previous) {
   for (const name of reports.toReversed()) {
     const file = path.join(dir, name), old = exists(file);
     if (!old) continue;
-    if (!force && name === 'report.html') throw new Error('report.html exists; use --force to replace it');
     if (old.isDirectory()) throw new Error(name + ' is a directory');
-    if (force) {
-      previous ??= fs.mkdtempSync(path.join(dir, '.previous-results-'));
-      fs.renameSync(file, path.join(previous, name));
-    }
+    previous ??= fs.mkdtempSync(path.join(dir, '.previous-results-'));
+    fs.renameSync(file, path.join(previous, name));
   }
 }
 
-// Publish the HTML only after both sidecars are ready. The caller holds the run lock.
+// Publish or restore the HTML after both sidecars. The caller holds the run lock.
 export function publishReportFiles(dir, contents) {
-  const staged = fs.mkdtempSync(path.join(dir, '.render-'));
+  const staged = fs.mkdtempSync(path.join(dir, '.render-')), published = [];
+  let previous;
   try {
     for (const name of reports) fs.writeFileSync(path.join(staged, name), contents[name]);
-    for (const name of reports) fs.renameSync(path.join(staged, name), path.join(dir, name));
+    if (reports.some((name) => exists(path.join(dir, name)))) {
+      previous = fs.mkdtempSync(path.join(dir, '.previous-results-'));
+      retireReports(dir, previous);
+    }
+    for (const name of reports) {
+      fs.renameSync(path.join(staged, name), path.join(dir, name));
+      published.push(name);
+    }
+  } catch (error) {
+    for (const name of reports) {
+      const saved = previous && path.join(previous, name);
+      if (saved && exists(saved)) fs.renameSync(saved, path.join(dir, name));
+      else if (published.includes(name)) fs.unlinkSync(path.join(dir, name));
+    }
+    if (previous) fs.rmdirSync(previous);
+    throw error;
   } finally {
     fs.rmSync(staged, { recursive: true, force: true });
   }

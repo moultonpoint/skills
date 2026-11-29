@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { calendarDate, countAge, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
   shotEvidence, tinyMultiple, viewCount, viewMultiple, speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS,
-  isMain, lockRun, publishReportFiles, readFetchResults, retireReports } from './fetch.mjs';
+  isMain, lockRun, publishReportFiles, readFetchResults } from './fetch.mjs';
 import { checkAnalysisNumbers } from './analysis-numbers.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -597,14 +597,15 @@ if (isMain(import.meta.url)) {
   let unlock;
   try {
     unlock = lockRun(dir);
-    retireReports(dir, flag === '--force');
+    if (flag !== '--force' && fs.existsSync(out)) throw new Error('report.html exists; use --force to replace it');
     const run = load(dir);
     publishReportFiles(dir, { 'report.html': render(dir, run), 'metrics.csv': csv(dir, run), 'cheatsheet.html': cheatsheet(dir, run) });
     console.log(out);
     console.log(sheet);
     console.log(page);
   } catch (error) {
-    console.error(error.message);
+    console.error('Render failed: ' + error.message);
+    if (flag === '--force' && fs.existsSync(out)) console.error('Previous exports remain in place.');
     process.exitCode = 1;
   } finally {
     unlock?.();
