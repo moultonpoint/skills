@@ -3,11 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer } from 'node:http';
-import { once } from 'node:events';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { channelCreator, downloaderArgs, instagramComparison, listingPeers, parseArgs, parseVtt,
+import { channelCreator, instagramComparison, listingPeers, parseArgs, parseVtt,
   readTranscript, run, speechMetrics } from './fetch.mjs';
 import { check, csv, load, metrics, render } from './render.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
@@ -279,7 +277,7 @@ test('retry-failures', () => {
   assert.equal(mixed.status, 3, mixed.stderr);
   write(dir, 'analysis.json', analysis('clip'));
   ok(cli('render', [dir]));
-  assert.match(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), /Incomplete batch.*TikTok refused.*403/);
+  assert.match(fs.readFileSync(path.join(dir, 'report.html'), 'utf8'), /Incomplete batch.*Unable to download video data: HTTP 403/);
   assert.match(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'), /video\/42[^\n]*,failed,[^\n]*HTTP 403/);
   ok(fetch([first, bad], false));
   write(dir, 'analysis.json', analysis('clip', 'first', '42'));
@@ -308,7 +306,6 @@ test('publish-rollback', () => {
 
 test('trust-boundaries', () => {
   assert.throws(() => parseArgs([temp, 'https://youtube.com@somewhere.example/watch?v=clip']), /supported HTTPS/);
-  assert.throws(() => parseArgs([temp, photo.url, '--cookies-from-browser', 'firefox']), /unknown option/);
   const dir = work('untrusted'), outside = work('outside');
   saveFixture(dir, { ...photo, uploader: '=1+1' });
   assert.match(csv(dir), /,'=1\+1,/);
@@ -327,53 +324,32 @@ test('scout-peers', () => {
   assert.equal(rank([...entries, { id: 9, view_count: 199 }], Date.now() / 1000).posts[0].multiple, 1.99);
 });
 
-test('strict-redirect', async () => {
-  const requests = [], target = path.join(temp, 'strict.mp4');
-  const server = createServer((req, res) => {
-    requests.push(req.headers);
-    if (req.url === '/public') res.writeHead(302, { Location: '/clip.mp4', 'Set-Cookie': 'synthetic_guest=1; Path=/' }).end();
-    else res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': '3' }).end('xyz');
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  try {
-    const args = downloaderArgs(['-o', target], photo.url).slice(0, -2);
-    const proc = spawn('yt-dlp', [...args, '--add-header', 'Cookie:synthetic_input=1',
-      '--add-header', 'Authorization:synthetic', '--', 'http://127.0.0.1:' + server.address().port + '/public']);
-    let errors = '';
-    proc.stderr.on('data', (chunk) => { errors += chunk; });
-    assert.equal((await once(proc, 'close'))[0], 0, errors);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'xyz');
-    assert.ok(requests.length >= 2);
-    assert.ok(requests.every((headers) => !headers.cookie && !headers.authorization));
-  } finally { server.close(); }
-}, ['yt-dlp']);
-
-test('strict-extractor', () => {
-  const root = work('trace'), plugin = path.join(root, 'probe/yt_dlp_plugins/postprocessor');
-  fs.mkdirSync(plugin, { recursive: true });
-  fs.writeFileSync(path.join(plugin, 'trace.py'), [
-    'from http.cookiejar import Cookie',
-    'from yt_dlp.networking.common import RequestDirector',
-    'from yt_dlp.postprocessor.common import PostProcessor',
-    'class AnalyzeProbePP(PostProcessor):',
-    '    def __init__(self, downloader=None):',
-    '        super().__init__(downloader)',
-    '        def construct(self, *args, **kwargs):',
-    '            raise SystemExit(78)',
-    '        def stop(self, req):',
-    '            print("FIRST REQUEST", ",".join(req.headers), flush=True)',
-    '            raise SystemExit(77)',
-    '        Cookie.__init__ = construct',
-    '        RequestDirector.send = stop',
-  ].join('\n'));
-  const args = downloaderArgs(['--skip-download'], 'https://www.youtube.com/watch?v=5zyujD1gDc4');
-  const trace = spawnSync('yt-dlp', [...args.slice(0, -2), '--plugin-dirs', root,
-    '--use-postprocessor', 'AnalyzeProbe:when=pre_process', ...args.slice(-2)], { encoding: 'utf8' });
-  assert.equal(trace.status, 77, trace.stderr);
-  assert.match(trace.stdout, /FIRST REQUEST/);
-  assert.doesNotMatch(trace.stdout, /\bCookie2?\b/i);
-}, ['yt-dlp']);
+test('guest-downloader', () => {
+  for (const flag of ['--cookies', '--cookies-from-browser']) {
+    assert.throws(() => parseArgs([temp, photo.url, flag, 'fixture']), /unknown option/);
+  }
+  const fixture = preload(`
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    cp.spawnSync = (cmd, args) => {
+      if (cmd !== 'yt-dlp') throw Error('unexpected downloader ' + cmd);
+      console.log(JSON.stringify(args));
+      return { status: 1, stderr: 'fixture download stopped' };
+    };
+  `);
+  const fetch = cli('fetch', [work('guest'), photo.url, 'https://www.tiktok.com/@alice/video/42'], fixture);
+  const scout = cli('scout', ['https://www.tiktok.com/@alice'], fixture);
+  for (const [result, expectedCalls] of [[fetch, 2], [scout, 2]]) {
+    assert.equal(result.status, 1, result.stderr);
+    const calls = result.stdout.trim().split('\n');
+    assert.equal(calls.length, expectedCalls, result.stderr);
+    for (const line of calls) {
+      const args = JSON.parse(line);
+      assert.ok(args.includes('--ignore-config') && args.includes('--no-plugin-dirs'));
+      assert.ok(!args.some((arg) => /^(?:--(?:cookies?|config-locations|plugin-dirs|add-headers?|username|password|netrc)(?:[-=]|$)|-[unp])/.test(arg)), line);
+    }
+  }
+});
 
 try {
   const selected = process.env.ANALYZE_SELFCHECK_FINDING;

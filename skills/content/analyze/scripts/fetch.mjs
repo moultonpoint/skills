@@ -35,18 +35,12 @@ function publicLink(input) {
   return url.href;
 }
 
-const strictTransportArgs = [
-  '--no-plugin-dirs', '--downloader', 'native',
-  '--plugin-dirs', fileURLToPath(new URL('./yt-dlp-plugins/', import.meta.url)),
-  '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process',
-];
-
-export function downloaderArgs(options, url) {
+function downloaderArgs(options, url) {
   if (options.some((arg) => /^--(?:no-)?cookies?(?:[-=]|$)/i.test(arg))) throw new Error('cookie options are forbidden');
   const host = platform(url);
   const youtube = host === 'youtube.com' || host === 'youtu.be';
-  return ['--ignore-config', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
-    ...options, ...strictTransportArgs,
+  return ['--ignore-config', '--no-plugin-dirs', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
+    ...options,
     '--', new URL(url).href];
 }
 
@@ -510,15 +504,7 @@ function downloadWithYtDlp(url, dir) {
     '-o', path.join(dir, '%(id)s.%(ext)s')];
   const host = platform(url), youtube = host === 'youtube.com' || host === 'youtu.be';
   if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
-  let transcript_note;
-  try {
-    transcript_note = downloadWithCaptions((subs) => publicTransport(url, [...args, ...subs]), youtube);
-  } catch (error) {
-    if (host === 'tiktok.com' && /unable to download video data[^\r\n]*\b403\b/i.test(error.message)) {
-      throw new Error('TikTok refused the video download (HTTP 403) without cookies. Public profile listing, views, likes, comment counts and captions are still available when TikTok exposes them. This link could not produce a video report.');
-    }
-    throw error;
-  }
+  const transcript_note = downloadWithCaptions((subs) => publicTransport(url, [...args, ...subs]), youtube);
   const files = fs.readdirSync(dir);
   if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
   const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
