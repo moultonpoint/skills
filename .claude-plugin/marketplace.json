@@ -1,6 +1,6 @@
 {
   "name": "moultonpoint",
-  "description": "Free content-research skills from moultonpoint.",
+  "description": "Skills for short-form video research.",
   "owner": {
     "name": "moultonpoint",
     "url": "https://github.com/moultonpoint"
@@ -9,7 +9,7 @@
     {
       "name": "moultonpoint-skills",
       "source": "./",
-      "description": "Content research tools for coding agents. Analyze short-form videos in one HTML report.",
+      "description": "Make HTML reports from downloadable short-form videos.",
       "category": "productivity",
       "keywords": [
         "tiktok",
