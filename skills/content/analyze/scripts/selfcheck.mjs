@@ -144,6 +144,7 @@ test('instagram-report', () => {
   }, file);
   const result = cli('fetch', [dir, '--keep', reelUrl('rounded'), reelUrl('clip')], options);
   ok(result);
+  assert.match(result.stdout, /~1000 plays/);
   const saved = json(dir, 'clip/video.json');
   assert.deepEqual([saved.creator_handle, saved.upload_date, saved.stats.views, saved.stats.likes, saved.stats.comments], ['Alice', '2023-11-14', 900, 44, 0]);
   assert.deepEqual([saved.baseline.posts, saved.baseline.median_views, saved.baseline.multiple], [5, 200, 4.5]);
@@ -243,7 +244,7 @@ test('numbers', () => {
   const video = { ...photo, creator_handle: 'alice', fetched_at: '2026-11-29', upload_date: '20261125' };
   const other = { ...video, id: 'other', creator_handle: 'bob', stats: { views: 900, likes: 75 } };
   const prose = (idea) => ({ videos: { clip: { ...visual, idea }, other: visual } });
-  assert.deepEqual(check(prose('400 views and 50 likes. 2026-11-25 upload date. 100 views per day.'), [video, other]), []);
+  assert.deepEqual(check(prose('400 views and 50 likes. 2026-11-25 upload date. 100 views per day. 0:00.5 first cut.'), [video, other]), []);
   for (const figure of ['50 views', '900 views', '1,400 views', '４０１ views', '1e3 views', 'one million views',
     '25% retention', '400 views combined', '77 elephants', '@bob got 400 views', '400 views and 75 likes',
     '2026-11-29 upload date', '12.5% save rate', '0.5× retention', '400 views per day', '400/1 views']) {
@@ -284,7 +285,7 @@ test('retry-failures', () => {
   write(dir, 'analysis.json', analysis('clip', 'first', '42'));
   ok(cli('render', [dir]));
   assert.equal(fetch([bad], true).status, 1);
-  assert.ok(!fs.existsSync(path.join(dir, 'report.html')));
+  for (const name of ['report.html', 'cheatsheet.html', 'metrics.csv']) assert.ok(!fs.existsSync(path.join(dir, name)));
   assert.ok(fs.existsSync(path.join(dir, '42/video.json')));
   assert.deepEqual(load(dir).vids.map((video) => video.id), ['clip', 'first']);
 }, mediaTools);

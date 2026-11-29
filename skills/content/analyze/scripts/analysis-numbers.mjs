@@ -44,7 +44,9 @@ function supported(raw, suffix, values) {
   if (raw.includes(':')) {
     if (!['duration_s', 'first_cut_s'].includes(key)) return false;
     const [min, sec] = raw.split(':').map(Number);
-    return min >= 0 && sec < 60 && !raw.startsWith('-') && Math.floor(measured) === min * 60 + sec;
+    const seconds = min * 60 + sec;
+    return min >= 0 && sec < 60 && !raw.startsWith('-')
+      && (measured === seconds || (Number.isInteger(sec) && Math.floor(measured) === seconds));
   }
   const value = Number(raw.replaceAll(',', '')), unit = scale[compact?.[1].toLowerCase()] ?? 1;
   if (compact && !['views', 'plays', 'likes', 'comments', 'shares', 'saves', 'followers', 'usual_views', 'usual_plays'].includes(key)) return false;

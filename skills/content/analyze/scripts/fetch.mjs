@@ -694,7 +694,10 @@ if (isMain()) {
       try {
         const v = await one(requested.get(attempt.url).input, outDir, opts, grids);
         Object.assign(attempt, { status: 'ok', id: v.id });
-        console.log(`${v.id}	${v.uploader}	${v.stats.views == null ? '' : `${v.stats.views} ${v.stats.view_metric ?? 'views'}`}	${v.baseline.multiple == null ? '' : v.baseline.multiple + 'x usual'}	${v.transcript_source}	${v.shots.count} shots`);
+        const { views, view_metric, approximate_counts } = v.stats;
+        const count = views == null ? '' : (approximate_counts?.includes('views') ? '~' : '') + views + ' ' + (view_metric ?? 'views');
+        const score = v.baseline.multiple == null ? '' : v.baseline.multiple + 'x usual';
+        console.log([v.id, v.uploader, count, score, v.transcript_source, v.shots.count + ' shots'].join('\t'));
       } catch (error) {
         failed++;
         const reason = error.message.replace(/https?:\/\/[^\s"'<>]+/g, (value) => value.split(/[?#]/, 1)[0])

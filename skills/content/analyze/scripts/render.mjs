@@ -247,10 +247,10 @@ function timeline(v, beats) {
 
 // The short entry for a middle video: opening line, the numbers that matter, what to take, link out.
 function brief(v, a, frame, pos) {
-  const h = a.hook || {}, x = metrics(v);
+  const x = metrics(v);
   const head = opener(a);
   const facts = [esc(creatorLabel(v)), viewSummary(x), `first cut ${x.first_cut_s != null ? secs(x.first_cut_s) : x.shots == null ? '–' : 'none'}`, lengthLabel(x), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ');
-  return `<article class="brief" id="${at(v)}"><i class="thumb${frame ? ` ${frame}` : ''}"></i><div><p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span>${day(uploadDate(v.upload_date))}</p><h3>${head}</h3><p class="facts">${facts}</p>${a.steal?.length ? list(a.steal.slice(0, 2)) : prose(a.idea)}</div><p class="x${mult(v) == null ? ' none' : ''}">${mult(v) != null ? mx(v) : 'No usual'}</p></article>`;
+  return `<article class="brief" id="${at(v)}"><i class="thumb${frame ? ` ${frame}` : ''}"></i><div><p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span>${day(uploadDate(v.upload_date))}</p><h3>${head}</h3><p class="facts">${facts}</p>${a.steal?.length ? list(a.steal.slice(0, 2)) : prose(a.idea)}</div><p class="x${mult(v) == null ? ' none' : ''}">${mult(v) != null ? mx(v) : ''}</p></article>`;
 }
 
 function videoCard(v, a, dir, frame, board, pos) {
@@ -314,12 +314,12 @@ function board(vids, an, hooks, label) {
     return [viewSummary(x), ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
-  if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">None of these videos has a usual to compare with, so they are not ranked.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}</section>`;
+  if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">Comparison scores are unavailable for these videos.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}</section>`;
   // Log scale: one 50× outlier would otherwise flatten every other bar to a sliver.
   const { x: X, ticks: all } = scale(vids.map(mult).filter((m) => m != null)), one = X(1);
   const rows = vids.map((v) => { const m = mult(v), a = an.videos[v.id];
     const bar = m != null && m !== 1 ? `<i${m < 1 ? ' class="below"' : ''} style="left:${pct(Math.min(one, X(m)))};width:${pct(Math.abs(X(m) - one))}"></i>` : '';
-    return `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><b>${label(v)}</b><span class="line">${named(a)}</span></span><span class="bar">${bar}</span><span class="x${m == null ? ' none' : ''}">${m != null ? mx(v) : 'No usual'}</span><span class="sub">${facts(v)}</span></a></li>`; });
+    return `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><b>${label(v)}</b><span class="line">${named(a)}</span></span><span class="bar">${bar}</span><span class="x${m == null ? ' none' : ''}">${m != null ? mx(v) : ''}</span><span class="sub">${facts(v)}</span></a></li>`; });
   // Column header with a scale over the bars; it stays pinned under the nav while the board scrolls past.
   const whose = new Set(vids.map(creatorLabel)).size > 1 ? 'each creator’s' : 'the creator’s';
   const groups = new Set(vids.map(baselineGroup).filter(Boolean));
@@ -456,13 +456,13 @@ a,summary{touch-action:manipulation}
 @media print{:root{--chalk:#fff;--ink:#15171C;--mute:#55565B;--line:#D9D6CC;--panel:#E9E6DC}body:has(#sheet:target)>:not(main),body:has(#sheet:target) main>:not(#take){display:none}body:has(#sheet:target) .foryou{--band-ink:#15171C;--band-mute:#55565B;background:none;padding:0;margin:0;font-size:.9rem}.moves{font-size:1rem}.tests{font-size:.8rem;line-height:1.4}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.jump,.skip,.pn,.howto,.crumb a{display:none}.side{position:static}h2,h3,.vhead{break-after:avoid}.board li,tr,.stats div,.beats li,.pattern,.lead,.brief{break-inside:avoid}.scroll{overflow:visible;background:none}table{white-space:normal;font-size:.72rem}th,td{padding:5px 6px}tbody th{position:static}.ol{display:none}}`;
 
 // Side by side: one row per video, the numbers a poster compares.
-function numbers(vids, label, hl, an) {
+function numbers(vids, label, an) {
   const cols = [['vs usual', (x) => x.multiple == null ? '' : fx(x.multiple)],
     ['Usual count', (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + x.baseline.view_metric],
     ['Public count', viewSummary], ['Likes', (x) => observedCount(x, 'likes')], ['Comments', (x) => observedCount(x, 'comments')],
     ['Avg per day', (x) => x.views_per_day ?? x.plays_per_day], ['Length', lengthLabel], ['Avg shot (s)', (x) => x.avg_shot_s],
     ['First cut (s)', (x) => x.first_cut_s == null && x.shots != null ? 'none' : x.first_cut_s], ['wpm', (x) => x.wpm]];
-  return `<section class="numbers" id="numbers">${hd(hl, 'numbers', 'By the numbers')}<p class="note">A tilde marks a rounded public count. First cut is the first detected scene change.</p><div class="scroll" tabindex="0" role="region" aria-label="By the numbers table"><table><caption class="sr">Every video’s numbers</caption><thead><tr><th>Video</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${vids.map((v) => { const x = metrics(v);
+  return `<section class="numbers" id="numbers">${hd(an.headlines, 'numbers', 'By the numbers')}<p class="note">A tilde marks a rounded public count. First cut is the first detected scene change.</p><div class="scroll" tabindex="0" role="region" aria-label="By the numbers table"><table><caption class="sr">Every video’s numbers</caption><thead><tr><th>Video</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${vids.map((v) => { const x = metrics(v);
     // The rank alone means nothing three columns later, so each row carries its thumbnail and opening line.
     return `<tr><th scope="row"><a href="#${at(v)}"><b>${label(v)}</b><span class="ol">${opener(an.videos[v.id], 40)}</span></a></th>${cols.map(([, f]) => `<td>${esc(f(x))}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></section>`;
 }
@@ -613,7 +613,7 @@ ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns]
 <header class="mast"><div class="wrap"><div class="bar-top">${out(REPO, `${MDEF}<span>moultonpoint</span>`).replace('<a ', '<a class="brand" ')}<span class="tool">${out(REPO, 'analyze')}, a free skill</span></div>
 <div${lead ? ' class="hero"' : ''}><h1>${title}</h1>${lead}${an.tldr?.length ? `<ul class="tldr">${an.tldr.map((t) => `<li>${figures(esc(curly(t)))}</li>`).join('')}</ul>` : ''}<p class="meta">${[day(an.date), take && '<a href="#sheet">What to take (prints alone)</a>', `${vids.length} video${many ? 's' : ''}`, creators.length <= 3 ? esc(creators.join(', ')) : `${creators.length} creators`].filter(Boolean).join(' · ')}</p></div></div></header>
 ${many ? `<nav class="jump" aria-label="Report sections"><div class="wrap">${out(REPO, MU).replace('<a ', '<a class="jm" aria-label="moultonpoint/skills" ')}${[take && ['take', 'Take'], ['overview', 'Board'], b && ['batch', 'Patterns'], ['numbers', 'Numbers'], opening && ['openers', 'Openings'], ['videos', `Videos (${vids.length})`]].filter(Boolean).map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</div></nav>` : ''}
-<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? numbers(vids, label, an.headlines, an) : ''}${opening}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS}</main>
+<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? numbers(vids, label, an) : ''}${opening}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS}</main>
 <footer class="sign"><div class="wrap">${MU}<p><b>Made with moultonpoint/skills.</b> Free, local, MIT licensed: run ${out(REPO, 'analyze')} on your own links.</p>
 <nav>${out('https://www.youtube.com/@moultonpoint', 'YouTube')}${out('https://www.tiktok.com/@moultonpoint', 'TikTok')}${out('https://x.com/moultonpoint', 'X')}${out(REPO, 'GitHub')}</nav></div></footer>`;
   const used = classes(body);
