@@ -184,15 +184,19 @@ test('yt-download-and-rank', () => {
   const small = media('short', 'color=s=32x48:r=4:d=3');
   const longFile = media('long', 'color=s=32x48:r=1:d=181');
   const wideFile = media('wide', 'color=s=48x32:r=4:d=3');
+  const guestMarker = 'synthetic-guest-cookie-marker';
   const peers = Array.from({ length: 5 }, (_, n) => ({ id: 'p' + n, view_count: 200, duration: 45 }));
   ok(cli('fetch', [dir, short, long, wide], youtubeFixture({
-    [short]: { id: 'clip', file: small, limited: true, info: { channel_url: 'https://www.youtube.com/@source.name' } },
+    [short]: { id: 'clip', file: small, limited: true, info: { channel_url: 'https://www.youtube.com/@source.name', cookies: guestMarker } },
     [long]: { id: 'long', file: longFile, info: { channel_url: 'https://www.youtube.com/@source.name' } },
     [wide]: { id: 'wide', file: wideFile, info: { channel_url: 'https://www.youtube.com/@source.name' } },
   }, [...peers, { id: 'clip', view_count: 800, duration: 3 }, { id: 'long', view_count: 800, duration: 3 }, { id: 'wide', view_count: 800, duration: 3 }])));
   const saved = json(dir, 'clip/video.json');
   assert.match(saved.transcript_note, /HTTP 429/);
   assert.equal(saved.creator_handle, 'source.name');
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile()) assert.ok(!fs.readFileSync(path.join(entry.parentPath, entry.name)).includes(guestMarker), entry.name);
+  }
   assert.equal(json(dir, 'long/video.json').baseline.multiple, undefined);
   assert.equal(json(dir, 'wide/video.json').baseline.multiple, undefined);
   const oldLong = { ...json(dir, 'long/video.json'), baseline: saved.baseline };
@@ -418,7 +422,7 @@ test('guest-downloader', () => {
     for (const line of calls) {
       const args = JSON.parse(line);
       assert.ok(args.includes('--ignore-config') && args.includes('--no-plugin-dirs'));
-      assert.ok(!args.includes('--write-info-json'));
+      assert.ok(!args.some((arg) => /^--write-(?:info-json|playlist-metafiles|description|comments)(?:=|$)/.test(arg)), line);
       if (result === fetch) assert.ok(args.includes('--dump-json') && args.includes('--no-simulate'));
       assert.ok(!args.some((arg) => /^(?:--(?:cookies?|config-locations|plugin-dirs|add-headers?|username|password|netrc)(?:[-=]|$)|-[unp])/.test(arg)), line);
     }
