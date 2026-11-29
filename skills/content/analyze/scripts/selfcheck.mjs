@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseVtt, wordsToLines, sheetTimes, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, wordsToLines, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
@@ -34,6 +34,14 @@ assert.deepEqual(sheetTimes([2], 4), [1, 3]);
 assert.deepEqual(sheetTimes([], 10), [1.67, 5, 8.33]);
 const many = sheetTimes(Array.from({ length: 99 }, (_, i) => i + 1), 100);
 assert.equal(many.length, 48); assert.equal(many[0], 0.5); assert.equal(many.at(-1), 99.5);
+{
+  const ntsc = Array.from({ length: 91 }, (_, i) => +(i * 1001 / 30000).toFixed(6));
+  assert.deepEqual(nearestOpeningFrames(ntsc, 3).map(({ index, time }) => [index, time]),
+    [[0, 0], [15, 0.5005], [30, 1.001], [45, 1.5015], [60, 2.002], [75, 2.5025]], 'opening frames use original NTSC timestamps');
+  assert.deepEqual(nearestOpeningFrames([0.1, 0.4, 0.6, 1.12], 1.2).map((p) => p.time),
+    [0.1, 0.4, 1.12], 'opening picks the closest frame, with the earlier frame winning a tie');
+  assert.deepEqual(nearestOpeningFrames([0, 1.3], 0.9).map((p) => p.index), [0, 0], 'sparse short clips can repeat a frame');
+}
 
 // baseline ignores the target, zero counts and posts under 3 days old
 const now = 100 * 86400, old = (id, v) => ({ id, view_count: v, like_count: v / 10, timestamp: 10 * 86400 });
@@ -114,6 +122,21 @@ fs.mkdirSync(path.join(dir, '2')); fs.writeFileSync(path.join(dir, '2', 'video.j
 assert.throws(() => render(dir), /2: fetched but missing/);
 assert.ok(html.includes('&lt;script&gt;x&lt;/script&gt;') && !html.includes('<script>x'), 'caption escaped');
 assert.ok(html.includes('1.0K') && html.includes('tp') && !html.includes('Across'), 'single video: stats, no batch');
+{
+  const frameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-opening-'));
+  try {
+    fs.mkdirSync(path.join(frameDir, '1'));
+    fs.writeFileSync(path.join(frameDir, '1', 'hook.jpg'), 'opening strip fixture');
+    const loaded = { dir: frameDir, an: { videos: { 1: GOOD } }, vids: [{ ...vid, frames: {
+      ...vid.frames, hook: { times: [0.017, 0.517] },
+    } }] };
+    const labels = render(frameDir, loaded);
+    assert.match(labels, /opening frames at 0\.017, 0\.517 seconds/);
+    assert.match(labels, /0\.517\u00a0s<\/span>/, 'the displayed label is the source frame time, not the sampling target');
+    loaded.vids[0].frames = vid.frames;
+    assert.doesNotMatch(render(frameDir, loaded), /<\/i>0\.5(?:\u00a0s)?<\/span>/, 'legacy strips have no claimed timestamps');
+  } finally { fs.rmSync(frameDir, { recursive: true }); }
+}
 
 // two videos: overview board (one with a baseline, one without), patterns linking to rank anchors (#v1), comparison table
 const two = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-two-'));

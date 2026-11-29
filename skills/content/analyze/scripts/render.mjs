@@ -220,12 +220,13 @@ function videoCard(v, a, dir, frame, board, asOf, pos) {
     ['Shots', `${esc(v.shots.count)} <small>${esc(v.shots.avg_len_s)}\u00a0s avg</small>`], ...(v.transcript.length ? [['Pace', `${esc(v.wpm)}\u00a0<small>wpm</small>`]] : [])]
     .map(([k, x]) => `<div><dt>${k}</dt><dd>${x}</dd></div>`).join('');
   const beats = a.structure || [];
-  // Strip frames sit at 0, 0.5 … 2.5 s: mark the first frame after each cut inside that window.
-  const cut = new Set((v.shots?.cuts || []).filter((c) => c > 0 && c <= 2.5).map((c) => Math.ceil(c / 0.5)));
+  const hookTimes = Array.isArray(v.frames?.hook?.times) ? v.frames.hook.times.slice(0, 6).map(n) : Array(6).fill(null);
+  const cut = new Set((v.shots?.cuts || []).filter((c) => c > 0).map((c) => hookTimes.findIndex((t) => t != null && t >= c)).filter((i) => i >= 0));
+  const strip = hookTimes.map((t, k) => `<span${cut.has(k) ? ' class="cut"' : ''}><i class="${frame}"></i>${t == null ? '' : `${t}\u00a0s`}</span>`).join('');
   return `<article class="video" id="${at(v)}">
 <header class="vhead"><div>${pos ? `<p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span><a href="#overview">All videos</a></p>` : ''}<h2>${head}</h2><p class="date">${['@' + esc(v.uploader), day(v.upload_date), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ')}</p>${v.caption ? `<p class="cap">${esc(v.caption)}</p>` : ''}</div>
 <p class="verdict">${m != null ? `<b>${mx(v)}</b><span>their usual views (${num(b.median_views)})</span>` : '<b class="none">No usual to compare</b>'}</p></header>
-${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, first 3 s${cut.size ? `, cut by ${[...cut].map((k) => k / 2).join(', ')} s` : ''}">${['0', '0.5', '1', '1.5', '2', '2.5\u00a0s'].map((t, k) => `<span${cut.has(k) ? ' class="cut"' : ''}><i class="${frame}"></i>${t}</span>`).join('')}</div>${cut.size ? `<figcaption class="note">Marked: first frame after a cut.</figcaption>` : ''}</figure>` : ''}
+${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, opening frames${hookTimes[0] != null ? ` at ${hookTimes.join(', ')} seconds` : ''}">${strip}</div>${cut.size ? `<figcaption class="note">Marked: first sampled frame after a cut.</figcaption>` : ''}</figure>` : ''}
 <div class="cols">
 <div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v.baseline)}${mult(v) != null ? '.' : ''}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
 ${n(b.posts_per_week) != null ? `<p class="base">They post about ${b.posts_per_week === 1 ? 'once' : `${esc(b.posts_per_week)} times`} a week.</p>` : ''}${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}

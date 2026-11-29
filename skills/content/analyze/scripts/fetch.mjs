@@ -79,16 +79,55 @@ export function sheetTimes(cuts, dur, max = 48) {
   return t.length <= max ? t : Array.from({ length: max }, (_, i) => t[Math.round((i * (t.length - 1)) / (max - 1))]);
 }
 
+export function nearestOpeningFrames(sourceTimes, duration) {
+  const picked = [];
+  for (let target = 0; target < Math.min(duration, 3); target += 0.5) {
+    let best = null, distance = Infinity;
+    for (const [index, time] of sourceTimes.entries()) {
+      if (!Number.isFinite(time)) continue;
+      const delta = Math.abs(Math.round((time - target) * 1e6));
+      if (delta < distance) { best = { index, time }; distance = delta; }
+    }
+    if (best) picked.push(best);
+  }
+  return picked;
+}
+
+function openingFrames(mp4, dur, dir) {
+  // Read ahead of the final 2.5 s target so it can choose a frame on either side.
+  const probe = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+6',
+    '-show_entries', 'format=start_time:frame=best_effort_timestamp_time', '-of', 'json', mp4]));
+  const start = Number(probe.format?.start_time) || 0;
+  const times = (probe.frames || []).map((f) => +(Number(f.best_effort_timestamp_time) - start).toFixed(6));
+  const picks = nearestOpeningFrames(times, dur);
+  if (!picks.length) throw new Error('no timestamped video frames in the opening');
+  const indices = [...new Set(picks.map((p) => p.index))];
+  const select = `select='${indices.map((i) => `eq(n,${i})`).join('+')}',scale=240:-2`;
+  const out = path.join(dir, 'hook.jpg');
+  if (indices.length === picks.length) {
+    run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-map', '0:v:0', '-vf', `${select},tile=6x1`, '-frames:v', '1', out]);
+  } else {
+    const tmp = fs.mkdtempSync(path.join(dir, '.hook-'));
+    try {
+      const numbered = (prefix, i) => path.join(tmp, `${prefix}-${String(i + 1).padStart(3, '0')}.png`);
+      run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-map', '0:v:0', '-vf', select, '-fps_mode', 'passthrough',
+        '-frames:v', String(indices.length), path.join(tmp, 'source-%03d.png')]);
+      for (const [i, p] of picks.entries()) fs.linkSync(numbered('source', indices.indexOf(p.index)), numbered('tile', i));
+      run('ffmpeg', ['-loglevel', 'error', '-y', '-i', path.join(tmp, 'tile-%03d.png'), '-vf', 'tile=6x1', '-frames:v', '1', out]);
+    } finally { fs.rmSync(tmp, { recursive: true }); }
+  }
+  return { every_s: 0.5, frames: picks.length, times: picks.map((p) => p.time) };
+}
+
 function frames(mp4, cuts, dur, dir) {
-  // shortcut: drawtext needs ffmpeg built with freetype; frame times are listed in video.json instead.
-  run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-t', '3', '-vf', 'fps=2,scale=240:-2,tile=6x1', '-frames:v', '1', path.join(dir, 'hook.jpg')]);
+  const hook = openingFrames(mp4, dur, dir);
   const times = sheetTimes(cuts, dur), fd = fs.mkdtempSync(path.join(dir, '.f-'));
   // A seek within the last ~0.3 s can land past the final frame and write nothing; clamp it.
   times.forEach((t, i) => run('ffmpeg', ['-loglevel', 'error', '-y', '-ss', String(Math.min(t, Math.max(0, dur - 0.3))), '-i', mp4, '-frames:v', '1', '-vf', 'scale=240:-2', path.join(fd, `${String(i).padStart(3, '0')}.jpg`)]));
   const cols = 8, rows = Math.ceil(times.length / cols);
   run('ffmpeg', ['-loglevel', 'error', '-y', '-i', path.join(fd, '%03d.jpg'), '-vf', `tile=${cols}x${rows}`, '-frames:v', '1', path.join(dir, 'sheet.jpg')]);
   fs.rmSync(fd, { recursive: true });
-  return { hook: { every_s: 0.5, frames: 6 }, sheet: { cols, times } };
+  return { hook, sheet: { cols, times } };
 }
 
 // The creator's normal: median views of their other recent posts. Zeros are missing data (TikTok's list
