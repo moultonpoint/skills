@@ -23,7 +23,13 @@ function img(dir, id, name, alt) {
   const b = readInside(dir, id, name);
   return `<img src="data:image/jpeg;base64,${b.toString('base64')}" alt="${esc(alt)}">`;
 }
-const date = (d) => (d ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : '');
+function uploadDate(value) {
+  if (typeof value !== 'string') return '';
+  const iso = value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const timestamp = Date.parse(iso);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === iso ? iso : '';
+}
 // A date as a reader says it, from YYYYMMDD or YYYY-MM-DD; anything else is shown as given.
 const day = (d) => { const m = String(d ?? '').match(/^(\d{4})-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])$/); return m ? `${'JanFebMarAprMayJunJulAugSepOctNovDec'.substr(3 * (m[2] - 1), 3)} ${+m[3]}, ${m[1]}` : esc(d ?? ''); };
 // Metric figures in prose (7.36×, 2.1x, 12.8K, 1.2M, 0.28%) set in bold so the eye can hop between numbers.
@@ -148,7 +154,6 @@ const span = (t) => { const m = String(t).match(/^(\d+):([0-5]\d)\s*[–-]\s*(\d
 const pct = (x) => `${+Math.max(0, Math.min(100, x * 100)).toFixed(1)}%`;
 const n = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 const med = (xs) => { const s = xs.filter((x) => x != null).sort((a, b) => a - b), m = s.length >> 1; return !s.length ? null : s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-const ymd = (d) => (/^\d{8}$/.test(d || '') ? Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6)) : null);
 const secs = (x) => (x == null ? '–' : x < 60 ? `${x.toFixed(1)}\u00a0s` : mmss(x));
 const plural = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
 const ago = (d) => (d == null ? '' : `${d < 60 ? plural(d, 'day') : plural(Math.round(d / 30.4), 'month')} old`);
@@ -161,10 +166,10 @@ const eng = (x) => (x.engagement_pct == null ? null : `${x.engagement_pct}%${x.e
 // Everything a poster compares, computed from video.json alone (older runs without the newer fields just show less).
 // asOf: the day the counts were read, for views per day.
 export function metrics(v, asOf) {
-  const s = v.stats || {}, views = n(s.views), up = ymd(v.upload_date), now = Date.parse(v.fetched_at || asOf || '');
+  const s = v.stats || {}, views = n(s.views), up = Date.parse(uploadDate(v.upload_date)), now = Date.parse(v.fetched_at || asOf || '');
   const rate = (x, dp) => (n(x) != null && views ? +((100 * x) / views).toFixed(dp) : null);
   const counts = [s.likes, s.comments, s.shares, s.saves].map(n).filter((x) => x != null);
-  const age = up != null && Number.isFinite(now) ? Math.max(1, Math.round((now - up) / 864e5)) : null;
+  const age = Number.isFinite(up) && Number.isFinite(now) ? Math.max(1, Math.round((now - up) / 864e5)) : null;
   const tx = Array.isArray(v.transcript) ? v.transcript : [];
   // Words spoken in the first 3 s, splitting a caption line that runs past 3 s by time.
   const first3 = tx.reduce((k, l) => (l.start >= 3 ? k : k + l.text.split(/\s+/).filter(Boolean).length * Math.min(1, (3 - l.start) / Math.max(l.end - l.start, 0.01))), 0);
@@ -203,7 +208,7 @@ function brief(v, a, frame, asOf, pos) {
   const h = a.hook || {}, x = metrics(v, asOf);
   const head = opener(a);
   const facts = [esc(creatorLabel(v)), v.stats.views != null && `${num(v.stats.views)} views`, eng(x) && `${eng(x)} engagement`, `first cut ${x.first_cut_s != null ? secs(x.first_cut_s) : 'none'}`, mmss(v.duration), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ');
-  return `<article class="brief" id="${at(v)}"><i class="thumb${frame ? ` ${frame}` : ''}"></i><div><p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span>${day(v.upload_date)}</p><h3>${head}</h3><p class="facts">${facts}</p>${a.steal?.length ? list(a.steal.slice(0, 2)) : prose(a.idea)}</div><p class="x${mult(v) == null ? ' none' : ''}">${mult(v) != null ? mx(v) : 'No usual'}</p></article>`;
+  return `<article class="brief" id="${at(v)}"><i class="thumb${frame ? ` ${frame}` : ''}"></i><div><p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span>${day(uploadDate(v.upload_date))}</p><h3>${head}</h3><p class="facts">${facts}</p>${a.steal?.length ? list(a.steal.slice(0, 2)) : prose(a.idea)}</div><p class="x${mult(v) == null ? ' none' : ''}">${mult(v) != null ? mx(v) : 'No usual'}</p></article>`;
 }
 
 function videoCard(v, a, dir, frame, board, asOf, pos) {
@@ -228,7 +233,7 @@ function videoCard(v, a, dir, frame, board, asOf, pos) {
   const cut = new Set((v.shots?.cuts || []).filter((c) => c > 0).map((c) => hookTimes.findIndex((t) => t != null && t >= c)).filter((i) => i >= 0));
   const strip = hookTimes.map((t, k) => `<span${cut.has(k) ? ' class="cut"' : ''}><i class="${frame}"></i>${t == null ? '' : `${t}\u00a0s`}</span>`).join('');
   return `<article class="video" id="${at(v)}">
-<header class="vhead"><div>${pos ? `<p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span><a href="#overview">All videos</a></p>` : ''}<h2>${head}</h2><p class="date">${[esc(creator), day(v.upload_date), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ')}</p>${v.caption ? `<p class="cap">${esc(v.caption)}</p>` : ''}</div>
+<header class="vhead"><div>${pos ? `<p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span><a href="#overview">All videos</a></p>` : ''}<h2>${head}</h2><p class="date">${[esc(creator), day(uploadDate(v.upload_date)), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ')}</p>${v.caption ? `<p class="cap">${esc(v.caption)}</p>` : ''}</div>
 <p class="verdict">${m != null ? `<b>${mx(v)}</b><span>their usual views (${num(b.median_views)})</span>` : '<b class="none">No usual to compare</b>'}</p></header>
 ${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, opening frames${hookTimes[0] != null ? ` at ${hookTimes.join(', ')} seconds` : ''}">${strip}</div>${cut.size ? `<figcaption class="note">Marked: first sampled frame after a cut.</figcaption>` : ''}</figure>` : ''}
 <div class="cols">
@@ -457,7 +462,7 @@ const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date
 const cell = (x) => { let t = x == null ? '' : String(x); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 export function csv(dir, { an, vids } = load(dir)) {
   const ranked = vids.some((v) => mult(v) != null), rows = [...vids].sort(order).map((v, i) => { const x = metrics(v, an.date), h = an.videos[v.id]?.hook || {};
-    return { ...x, id: v.id, rank: ranked ? i + 1 : '', creator: v.uploader, creator_handle: v.creator_handle, url: v.url, upload_date: date(v.upload_date), hashtags: x.hashtags.join(' '), opening_line: h.spoken || h.text_on_screen || h.visual || '', opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' }; });
+    return { ...x, id: v.id, rank: ranked ? i + 1 : '', creator: v.uploader, creator_handle: v.creator_handle, url: v.url, upload_date: uploadDate(v.upload_date), hashtags: x.hashtags.join(' '), opening_line: h.spoken || h.text_on_screen || h.visual || '', opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' }; });
   return '\uFEFF' + [CSV_COLS.join(','), ...rows.map((r) => CSV_COLS.map((k) => cell(r[k])).join(','))].join('\n') + '\n';
 }
 
@@ -522,8 +527,11 @@ export function render(dir, loaded = load(dir)) {
   const sp = sheetParts(an, vids, asOf, 'h3');
   // A video's label: its rank, plus the handle when several creators share the report. Unranked, its upload date, or "Video n" when the date is missing or shared.
   const rankOf = new Map(vids.map((v, i) => [v.id, i + 1])), ranked = vids.some((v) => mult(v) != null), who = (v) => (creators.length > 1 && creatorLabel(v) ? ` ${esc(creatorLabel(v))}` : '');
-  const dated = vids.map((v) => v.upload_date && day(v.upload_date) + who(v));
-  const label = (v, i = rankOf.get(v.id) - 1) => (ranked ? `#${i + 1}` : dated[i] && dated.indexOf(dated[i]) === dated.lastIndexOf(dated[i]) ? day(v.upload_date) : `Video ${i + 1}`) + who(v);
+  const dated = vids.map((v) => {
+    const date = uploadDate(v.upload_date);
+    return date ? day(date) + who(v) : '';
+  });
+  const label = (v, i = rankOf.get(v.id) - 1) => (ranked ? `#${i + 1}` : dated[i] && dated.indexOf(dated[i]) === dated.lastIndexOf(dated[i]) ? day(uploadDate(v.upload_date)) : `Video ${i + 1}`) + who(v);
   // A reference away from the board: the video's first frame beside its rank, so it stays recognisable.
   const tag = (v) => `${hooks.has(v.id) ? `<i class="${hooks.get(v.id)}"></i>` : ''}${label(v)}`;
   // What to do comes before the reasoning. The take box is also the one-page sheet: its link at the top prints it alone.

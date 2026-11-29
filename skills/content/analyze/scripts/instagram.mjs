@@ -104,7 +104,7 @@ export function parseInstagramReel(html, id) {
   return { source, info: {
     id, extractor_key: 'Instagram', webpage_url: `https://www.instagram.com/reel/${id}/`,
     channel: reel.user?.username, uploader: reel.user?.full_name || reel.user?.username,
-    upload_date: timestamp && timestamp <= 253402300799 ? new Date(timestamp * 1000).toISOString().slice(0, 10).replaceAll('-', '') : undefined,
+    upload_date: timestamp > 0 && timestamp <= 253402300799 ? new Date(timestamp * 1000).toISOString().slice(0, 10).replaceAll('-', '') : null,
     description: reel.caption?.text,
     view_count: reel.like_and_view_counts_disabled ? null : count(reel.view_count),
     like_count: reel.like_and_view_counts_disabled ? null : count(reel.like_count), comment_count: count(reel.comment_count),

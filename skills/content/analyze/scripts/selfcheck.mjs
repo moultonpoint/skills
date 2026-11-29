@@ -526,9 +526,9 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
   assert.doesNotMatch(report, /@Display Name/);
   const [header, top] = csv(dir, loaded).split('\n').map(l => l.split(','));
   assert.deepEqual(['views', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', '2.57', 'Display Name', 'actual']);
-  const post = (urls) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
+  const post = (urls, metadata = { taken_at: 1795352274 }) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
     code: 'top', if_not_gated_logged_out: { product_type: 'clips', user: { username: 'actual', full_name: 'Display Name' },
-      taken_at: 1795352274, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
+      ...metadata, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
   } })}</script>`;
   const cdn = 'https://instagram.example.fbcdn.net/v/reel.mp4';
   const data = parseInstagramReel(post(['https://other.example/download', cdn]), 'top');
@@ -536,6 +536,24 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
   assert.equal(creatorHandle(data.info), 'actual');
   assert.equal(creatorHandle({ extractor_key: 'Instagram', uploader: 'looks_like_a_handle' }), null);
   assert.throws(() => parseInstagramReel(post(['https://other.example/download']), 'top'), /no downloadable video/);
+  for (const taken_at of [undefined, null, 0, '1795352274', -1, 253402300800]) {
+    assert.equal(parseInstagramReel(post([cdn], { taken_at }), 'top').info.upload_date, null, 'missing or unusable public timestamp');
+  }
+  const dated = { ...vs[0], upload_date: data.info.upload_date, fetched_at: '2026-11-29' };
+  for (const [upload_date, expected] of [[dated.upload_date, ['2026-11-22', '7', '129']], ['2026-11-22', ['2026-11-22', '7', '129']],
+    [null, ['', '', '']], [undefined, ['', '', '']], ['20260230', ['', '', '']]]) {
+    const single = { dir, an: { date: '2026-11-29', videos: { top: GOOD } }, vids: [{ ...dated, upload_date }] };
+    const [columns, row] = csv(dir, single).split('\n').map((line) => line.split(','));
+    assert.deepEqual(['upload_date', 'age_days', 'views_per_day'].map((key) => row[columns.indexOf(key)]), expected);
+    const html = render(dir, single);
+    if (expected[0]) {
+      assert.match(html, /class="date">@actual · Nov 22, 2026 · /);
+      assert.match(html, /7 days old/);
+    } else {
+      assert.match(html, /class="date">@actual · <a /);
+      assert.doesNotMatch(html, /\d+ (?:days?|months?) old|<dt>Views per day<\/dt>/);
+    }
+  }
 }
 assert.equal(creatorHandle({ extractor_key: 'Youtube', uploader_id: '@Handleé', uploader: 'Display Name' }), 'Handleé');
 assert.equal(channelCreator({ extractor_key: 'YoutubeTab', webpage_url: 'https://www.youtube.com/@input/shorts', uploader: 'Title' }), null);
