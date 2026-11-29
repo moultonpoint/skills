@@ -257,7 +257,7 @@ export function scale(ms) {
 
 // One row per video: views against the creator's own median, with 1× (a typical post) marked.
 function board(vids, an, hooks, label, asOf) {
-  // No video has a usual (an Instagram-only batch): no scale to draw, and the order is the fetch order.
+  // No video has a usual: no scale to draw, and the order is the fetch order.
   if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">None of these videos has a usual to compare with, so they are not ranked.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span></a></li>`).join('')}</ol>${LIMITS}${HOWTO}</section>`;
   // Log scale: one 50× outlier would otherwise flatten every other bar to a sliver.
   const { x: X, ticks: all } = scale(vids.map(mult).filter((m) => m != null)), one = X(1);

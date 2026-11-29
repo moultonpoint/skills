@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { downloadInstagramReel, instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 export function run(cmd, args, { stderr = false } = {}) {
   const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -156,6 +157,34 @@ function baseline(info, cookies) {
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
 }
 
+export function instagramComparison(info, reels, nowSec) {
+  const gridViews = reels.find((r) => r.id === info.id)?.view_count;
+  const views = gridViews ?? info.view_count ?? null;
+  const peers = reels.filter((r) => !r.pinned);
+  const usual = baselineStats(peers, info.id, nowSec, views);
+  return {
+    views, ...(gridViews != null ? { views_source: 'Instagram public Reels grid' } : {}),
+    baseline: usual ? {
+      ...usual, source: 'Instagram public Reels grid',
+      undated_posts: peers.filter((r) => r.id !== info.id && r.view_count > 0 && !r.timestamp).length,
+      ...(views == null ? { error: 'reel view count unavailable on the public grid' } : {}),
+    } : { error: 'fewer than 5 usable peers on the public Reels grid' },
+  };
+}
+
+async function viewComparison(info, cookies, grids) {
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, cookies) };
+  // yt-dlp maps the creator's username to channel; uploader can be a display name.
+  const list = instagramReelsUrl(info.channel);
+  try {
+    if (!list) throw new Error('creator handle unavailable');
+    if (!grids.has(list)) grids.set(list, instagramReels(list));
+    return instagramComparison(info, await grids.get(list), Date.now() / 1000);
+  } catch (e) {
+    return { views: info.view_count ?? null, baseline: { error: `Instagram comparison unavailable: ${e.message}` } };
+  }
+}
+
 // Caption hints worth a look: disclosure tags or an outbound link. A link alone proves nothing about payment.
 export const promoSignals = (cap) => [...new Set((String(cap ?? '').match(/#(ad|ads|paid\w*|sponsor\w*|\w*partner\w*|\w*ambassador\w*|affiliate\w*|gifted|collab\w*)\b|https?:\/\/\S*[^\s.,;:!?)\]"'>]|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*[^\s.,;:!?)\]"'>]/gi) || []).map((m) => (m[0] === '#' ? m.toLowerCase() : m)))]; // URLs keep their case
 
@@ -176,10 +205,10 @@ export function commitVideo(tmp, dir, replace) {
   fs.rmSync(backup, { recursive: true });
 }
 
-function one(url, outDir, opts) {
+async function one(url, outDir, opts, grids) {
   const tmp = fs.mkdtempSync(path.join(outDir, '.dl-'));
   try {
-    const video = build(url, tmp, opts);
+    const video = await build(url, tmp, opts, grids);
     commitVideo(tmp, path.join(outDir, video.id), opts.replace);
     return video;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -206,7 +235,7 @@ export function readTranscript(dir, media, transcribe) {
 
 const pctOf = (n, of, dp) => (typeof n === 'number' ? +(100 * n / of).toFixed(dp) : null);
 
-function build(url, dir, { keep, cookies, transcribe }) {
+function downloadWithYtDlp(url, dir, cookies) {
   const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '--write-subs', '--write-auto-subs',
     '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
@@ -218,23 +247,32 @@ function build(url, dir, { keep, cookies, transcribe }) {
   const info = JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
   if (info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
   if (typeof info.id !== 'string' || !/^[\w-]+$/.test(info.id)) throw new Error(`unexpected video id ${JSON.stringify(info.id)}`); // it becomes a folder name
-  const mp4 = path.join(dir, media);
+  return { info, media: path.join(dir, media) };
+}
+
+async function build(url, dir, { keep, cookies, transcribe }, grids) {
+  const reelId = !cookies && platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
+  const output = reelId && path.join(dir, `${reelId}.mp4`);
+  const { info, media: mp4 } = reelId
+    ? { info: await downloadInstagramReel(reelId, output), media: output }
+    : downloadWithYtDlp(url, dir, cookies);
   const { transcript, transcript_source } = readTranscript(dir, mp4, transcribe);
 
   const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
   const cuts = shotCuts(mp4);
   const fr = frames(mp4, cuts, dur, dir);
-  const v = info.view_count || 0;
+  const { views, views_source, baseline: usual } = await viewComparison(info, cookies, grids);
+  const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     upload_date: info.upload_date, duration: dur, caption: info.description || info.title,
-    stats: { views: info.view_count, likes: info.like_count, comments: info.comment_count, shares: info.repost_count, saves: info.save_count ?? null },
+    stats: { views, views_source, likes: info.like_count, comments: info.comment_count, shares: info.repost_count, saves: info.save_count ?? null },
     // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
     rates: v ? { like_pct: pctOf(info.like_count, v, 2), comment_pct: pctOf(info.comment_count, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
     followers: info.channel_follower_count ?? null, fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
-    baseline: baseline(info, cookies), promo_signals: promoSignals(info.description || info.title),
+    baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(dur / (cuts.length + 1)).toFixed(2), cuts },
     frames: fr, transcript_source, transcript,
     words: transcript.reduce((n, l) => n + l.text.split(/\s+/).length, 0),
@@ -278,9 +316,10 @@ if (isMain()) {
   try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const { outDir, urls, opts } = args;
   fs.mkdirSync(outDir, { recursive: true });
+  const grids = new Map();
   let failed = 0;
   for (const u of urls) {
-    try { const v = one(u, outDir, opts); console.log(`${v.id}\t${v.uploader}\t${v.stats.views} views\t${v.baseline.multiple ?? '?'}x usual\t${v.transcript_source}\t${v.shots.count} shots`); }
+    try { const v = await one(u, outDir, opts, grids); console.log(`${v.id}\t${v.uploader}\t${v.stats.views ?? '?'} views\t${v.baseline.multiple ?? '?'}x usual\t${v.transcript_source}\t${v.shots.count} shots`); }
     catch (e) { failed++; console.error(`FAILED ${u}: ${e.message}`); }
   }
   process.exitCode = batchStatus(failed, urls.length);

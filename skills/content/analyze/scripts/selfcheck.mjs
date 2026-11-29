@@ -6,10 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseVtt, wordsToLines, sheetTimes, baselineStats, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, wordsToLines, sheetTimes, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
-import { parseInstagramReels } from './instagram.mjs';
+import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
 
 const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nhello <c>there</c>\n\n00:00:01.500 --> 00:00:03.000\nhello there\n\n00:01:02.250 --> 00:01:04.000\nlater line\n';
 assert.deepEqual(parseVtt(vtt), [
@@ -411,6 +411,39 @@ assert.deepEqual(igReels.map((p) => [p.id, p.view_count, p.like_count, p.comment
 ], 'Instagram public grid counts retain order, zeros, missing fields and pin status');
 assert.equal(igReels[0].url, 'https://www.instagram.com/reel/newest/');
 assert.deepEqual(parseInstagramReels('<title>Log in</title>'), []);
+{
+  const reels = parseInstagramReels(grid([
+    reelNode('top', 900), reelNode('second', 600),
+    ...[100, 200, 300, 400, 500].map((v) => reelNode('peer-' + v, v)),
+    { ...reelNode('pinned', 10000), clips_tab_pinned_user_ids: ['1'] },
+    { ...reelNode('fresh', 10000), taken_at: now - 60 },
+  ]));
+  const first = instagramComparison({ id: 'top' }, reels, now);
+  assert.deepEqual([first.views, first.baseline.posts, first.baseline.median_views, first.baseline.multiple, first.baseline.undated_posts], [900, 6, 350, 2.57, 6], 'Instagram comparison uses the public grid, excluding target, pinned and known fresh reels');
+  const missing = instagramComparison({ id: 'off-grid' }, reels, now);
+  assert.equal(missing.views, null);
+  assert.equal(missing.baseline.multiple, null);
+  assert.match(missing.baseline.error, /view count unavailable/);
+  assert.equal(instagramComparison({ id: 'off-grid', view_count: 777 }, reels, now).views, 777);
+  const vs = ['top', 'second'].map((id) => {
+    const { views, views_source, baseline } = instagramComparison({ id }, reels, now);
+    return { ...vid, id, platform: 'Instagram', stats: { ...vid.stats, views, views_source }, baseline };
+  });
+  const loaded = { dir, an: { videos: { top: GOOD, second: GOOD } }, vids: vs };
+  const report = render(dir, loaded);
+  assert.match(report, /class="board"[^]*?2\.6×[^]*?900 views[^]*?<\/section>/, 'Instagram views and multiple in the board');
+  assert.match(report, /<dt>Views<\/dt><dd>900<\/dd>/, 'Instagram views on the video card');
+  const [header, top] = csv(dir, loaded).split('\n').map(l => l.split(','));
+  assert.deepEqual([top[header.indexOf('views')], top[header.indexOf('multiple')]], ['900', '2.57'], 'Instagram views and multiple in CSV');
+  const post = (urls) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
+    code: 'top', if_not_gated_logged_out: { product_type: 'clips', user: { username: 'actual', full_name: 'Display Name' },
+      taken_at: 1795352274, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
+  } })}</script>`;
+  const cdn = 'https://instagram.example.fbcdn.net/v/reel.mp4';
+  const data = parseInstagramReel(post(['https://other.example/download', cdn]), 'top');
+  assert.deepEqual([data.info.channel, data.info.uploader, data.info.upload_date, data.info.comment_count, data.source], ['actual', 'Display Name', '20261122', 0, cdn], 'public Reel metadata supplies the creator handle and trusted media URL');
+  assert.throws(() => parseInstagramReel(post(['https://other.example/download']), 'top'), /no downloadable video/);
+}
 assert.equal(rank([1, 2, 3, 4, 5].map((i) => ({ view_count: i * 100, timestamp: 1 })), 1e9), null, 'five settled posts leave each only 4 peers, short of the 5 fetch needs');
 const ranked = rank([...[1, 2, 3, 4, 5, 6].map((i) => ({ view_count: i * 100, timestamp: 1, url: 'https://x/' + i, title: 'p' + i })), { view_count: 9000, timestamp: 1e9, url: 'javascript:x' }], 1e9 + 60);
 assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 25.71, true, null, 2]); // 600 against the other five (median 300), as fetch measures it
