@@ -5,7 +5,7 @@ description: Analyze public TikToks, Instagram Reels and YouTube Shorts. Use for
 
 # Analyze
 
-Check Node.js 20+, yt-dlp, FFmpeg and ffprobe. For YouTube, check Node.js 22+ or Deno 2.3+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Ask for public HTTPS links. Analyze visits public pages anonymously and keeps any site-issued guest cookies in process memory for the current run.
+Check Node.js 20+, yt-dlp, FFmpeg and ffprobe. For YouTube, check Node.js 22+ or Deno 2.3+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Ask for public HTTPS links. Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
 
 ## Workflow
 
@@ -13,9 +13,9 @@ Use the absolute path to the `scripts` folder beside this file for `$S`.
 
 1. For a profile or channel, run `node "$S/scout.mjs" "<profile-or-channel-url>"`. Show the results, pick relevant posts if the user leaves the choice to you, and explain your picks. Treat missing dates as unknown.
 2. Use `./analyze/<YYYY-MM-DD>-<short-slug>/` for a new run unless the user names a folder. Run `node "$S/fetch.mjs" "<folder>" "<video-url>"` with each additional URL quoted separately. A successful fetch writes `video.json`, `hook.jpg` and `sheet.jpg` under the video ID. Add `--keep` to retain the video file. Report each failed link and continue with any successful videos.
-   - If usable English captions are missing, describe the opening from the frames. For local transcription with an installed transcriber, pass `--transcribe "<adapter>"`. The adapter is a Node script that receives the media path and output JSON path and writes ordered timestamped words, for example `{"words":[{"w":"hello","start":0,"end":0.4}]}`.
+   - If timed speech is unavailable, describe the opening from the frames. For local transcription with an installed transcriber, pass `--transcribe "<adapter>"`. The adapter is a Node script that receives the media path and output JSON path and writes ordered timestamped words, for example `{"words":[{"w":"hello","start":0,"end":0.4}]}`.
 3. Read each `video.json` and inspect both images. Use frame timestamps for visual observations and distinguish on-screen text from speech. Write `<folder>/analysis.json` with an entry for each successful video. For a batch, use optional `batch.patterns` entries with `title`, `detail`, cited video IDs in `videos` and an optional `test`. Use `batch.for_you` for takeaways.
-4. Run `node "$S/render.mjs" "<folder>"`. Fix validation errors in `analysis.json` and rerun if needed. Return the absolute path to `report.html` after the renderer writes it, `metrics.csv` and `cheatsheet.html`.
+4. Run `node "$S/render.mjs" "<folder>"`. Fix validation errors in `analysis.json` and rerun if needed. Use `--force` to replace existing exports. If a forced render fails, the renderer reports the error and preserves the previous exports. Return the absolute path to `report.html` after the renderer writes it, `metrics.csv` and `cheatsheet.html`.
 
 ## Analysis example
 
@@ -36,4 +36,4 @@ Use the absolute path to the `scripts` folder beside this file for `$S`.
 
 - With timed speech, put a contiguous opening excerpt in `hook.spoken`. Use at least three whole words when available from speech lines starting in the first ten seconds, or from the first three speech lines if speech starts later. Without timed speech, describe the opening in `hook.visual` or `hook.text_on_screen`.
 - Use ordered, non-overlapping `m:ss-m:ss` ranges within playback, rounding the end of the clip up to a whole second if needed.
-- The renderer checks numeric values in the written analysis against the run’s data. It accepts supported rounding and number words. It refuses unmatched numbers and names them in the error. Check each statement against the sources.
+- The renderer checks recognized numbers in the written analysis against values anywhere in the run, allowing supported rounding and number words. It rejects and names unmatched numbers. The surrounding statement still needs to be checked against the sources.
