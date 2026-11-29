@@ -234,20 +234,20 @@ export function channelListing(list) {
 
 export const YOUTUBE_SHORT_MAX_SECONDS = 180;
 
-export function isYoutubeShort(info, url, entries, duration) {
-  if (!(duration > 0 && duration <= YOUTUBE_SHORT_MAX_SECONDS)) return false;
-  return [url, info.webpage_url].some((link) => URL.canParse(link) && new URL(link).pathname.replace(/\/$/, '') === `/shorts/${info.id}`)
-    || entries.some((entry) => String(entry.id) === info.id);
+export function isYoutubeShort(info, entries, duration) {
+  return duration > 0 && duration <= YOUTUBE_SHORT_MAX_SECONDS
+    && !(info.width > info.height)
+    && entries.some((entry) => String(entry?.id) === info.id);
 }
 
-function baseline(info, url, duration) {
+function baseline(info, duration) {
   const youtube = info.extractor_key === 'Youtube';
   if (youtube && duration > YOUTUBE_SHORT_MAX_SECONDS) return { error: 'YouTube video exceeds Shorts length' };
   const list = channelUrl(info);
   if (!list) return { error: `no channel list for ${info.extractor_key}` };
   const { entries: best } = channelListing(list);
   if (!best.length) return { error: 'channel list fetch failed' };
-  if (youtube && !isYoutubeShort(info, url, best, duration)) return { error: 'not confirmed as a YouTube Short' };
+  if (youtube && !isYoutubeShort(info, best, duration)) return { error: 'not confirmed as a YouTube Short' };
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
 }
 
@@ -266,8 +266,8 @@ export function instagramComparison(info, reels, nowSec) {
   };
 }
 
-async function viewComparison(info, grids, url, duration) {
-  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, url, duration) };
+async function viewComparison(info, grids, duration) {
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, duration) };
   // yt-dlp maps the creator's username to channel; uploader can be a display name.
   const list = instagramReelsUrl(info.channel);
   try {
@@ -378,7 +378,7 @@ async function build(url, dir, { keep, transcribe }, grids) {
   const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
   const cuts = shotCuts(mp4);
   const fr = frames(mp4, cuts, dur, dir);
-  const { views, views_source, baseline: usual } = await viewComparison(info, grids, url, dur);
+  const { views, views_source, baseline: usual } = await viewComparison(info, grids, dur);
   const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.

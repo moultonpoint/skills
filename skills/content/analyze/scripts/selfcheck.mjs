@@ -169,7 +169,7 @@ for (const [id, base] of [['1', { multiple: 7.62, median_views: 144400, posts: 2
 fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ title: 'T2', videos: { 1: GOOD, 2: GOOD }, batch: { summary: 's', patterns: [{ title: 'Shared pattern', detail: 'd', videos: ['1', '2'] }], for_you: ['do x'] } }));
 const h2 = render(two);
 assert.ok(h2.includes('class="board"') && h2.includes('>7.6×<') && h2.includes('No usual') && h2.indexOf('id="v1"') < h2.indexOf('id="v2"'), 'overview board, best multiple first');
-assert.ok(/<article class="pattern"><h4>Shared pattern<\/h4>/.test(h2) && h2.includes('href="#v1">#1 @u1 · 7.6×') && h2.includes('href="#v2">#2 @u2') && h2.includes('do x') && h2.includes('<dt>Saves</dt><dd>7 <small>'), 'batch');
+assert.ok(/<article class="pattern"><h4>Shared pattern<\/h4>/.test(h2) && h2.includes('href="#v1">#1 @u1 · 7.6×') && h2.includes('href="#v2">Nov 1, 2026 @u2') && h2.includes('do x') && h2.includes('<dt>Saves</dt><dd>7 <small>'), 'batch');
 assert.ok(h2.includes('moultonpoint/skills') && h2.includes('font/woff2'), 'branding and embedded font');
 assert.ok(h2.includes('class="bhead"') && h2.includes('class="one"') && h2.includes('>1×</i>'), 'board header with a scale, 1× marked');
 assert.ok(!h2.includes('<p class="kicker">Views against') && h2.includes('<a href="#sheet">What to take (prints alone)</a>') && h2.includes('<a href="#take">Take</a>') && /<section class="foryou" id="take" aria-labelledby="sheet"><div><h2 id="sheet">[^]*class="moves"[^]*do x[^]*Best openings[^]*<\/section>/.test(h2) && (h2.match(/do x/g) || []).length === 1, 'the take box is the one-page sheet: moves, best openings and tests once, linked from the top, so the link survives sharing report.html alone');
@@ -188,7 +188,7 @@ assert.match(check({ videos: { 1: GOOD }, headlines: { board: 'x', nope: 'y' } }
   const hh = render(two); assert.ok(hh.includes('<p class="kicker">Views against each creator’s usual</p><h2>One video got 7.6× its usual</h2>'), 'headline over the section label');
   fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify(an2)); }
 { const v1 = path.join(two, '1', 'video.json'), v2 = path.join(two, '2', 'video.json'), k1 = fs.readFileSync(v1), k2 = fs.readFileSync(v2), even = { multiple: 1, median_views: 100, posts: 9 };
-  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: even })); fs.writeFileSync(v2, JSON.stringify({ ...JSON.parse(k2), baseline: even, stats: { ...vid.stats, views: 5000 } }));
+  fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: even })); fs.writeFileSync(v2, JSON.stringify({ ...JSON.parse(k2), creator_handle: 'u1', baseline: even, stats: { ...vid.stats, views: 5000 } }));
   const ht = render(two);
   assert.ok(ht.includes('<span class="k">Highest of 2 videos</span>') && ht.includes('; none beat their usual by over\u00a010%') && ht.indexOf('id="v2"') < ht.indexOf('id="v1"'), 'a tie is not a "best": the lead says none beat their usual, and ties rank by views');
   fs.writeFileSync(v1, JSON.stringify({ ...JSON.parse(k1), baseline: { ...even, multiple: 0.004 } }));
@@ -312,11 +312,10 @@ assert.throws(() => run(process.execPath, ['-e', 'console.error("first diagnosti
   assert.throws(() => downloadWithCaptions(() => { throw tooMany; }, false), /429/);
   assert.throws(() => downloadWithCaptions(() => { throw new Error('video download failed HTTP 429'); }, true), /video download failed/);
   const info = { id: 'abcd', webpage_url: 'https://www.youtube.com/watch?v=abcd' };
-  const direct = 'https://www.youtube.com/shorts/abcd', alias = 'https://youtu.be/abcd';
-  assert.equal(isYoutubeShort(info, direct, [], 180), true);
-  assert.equal(isYoutubeShort(info, alias, [{ id: 'abcd' }], 60), true);
-  assert.equal(isYoutubeShort(info, alias, [{ id: 'efgh' }], 60), false);
-  assert.equal(isYoutubeShort(info, direct, [{ id: 'abcd' }], 1021), false, 'a long video never qualifies, even through a Shorts URL');
+  assert.equal(isYoutubeShort(info, [], 180), false);
+  assert.equal(isYoutubeShort(info, [{ id: 'abcd' }], 60), true);
+  assert.equal(isYoutubeShort(info, [{ id: 'efgh' }], 60), false);
+  assert.equal(isYoutubeShort(info, [{ id: 'abcd' }], 1021), false, 'a long video never qualifies, even through a Shorts URL');
   const longDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-long-'));
   try {
     fs.mkdirSync(path.join(longDir, '1'));
@@ -616,6 +615,46 @@ regression('H5 installed instructions match the supported routes', () => {
   assert.doesNotMatch(skill, /profiles aren't supported|has no baseline|doesn't check numbers|cookies-from-browser|signed-in browser/);
   assert.match(skill, /Instagram public Reels grid/);
   assert.match(skill, /unsupported numbers in prose/);
+});
+
+const tableRows = (loaded) => {
+  const [columns, ...rows] = csv(loaded.dir, loaded).trimEnd().slice(1).split('\n').map((line) => line.split(','));
+  return Object.fromEntries(rows.map((row) => [row[0], Object.fromEntries(columns.map((column, i) => [column, row[i]]))]));
+};
+
+regression('M2 a caller-provided Shorts path cannot classify landscape media', () => {
+  const info = { id: 'cut', width: 640, height: 360, webpage_url: 'https://www.youtube.com/watch?v=cut' };
+  assert.equal(isYoutubeShort({ ...info, original_url: 'https://www.youtube.com/shorts/cut' }, [{ id: 'other' }], 3), false);
+  assert.equal(isYoutubeShort({ ...info, width: 360, height: 640 }, [{ id: 'cut' }], 3), true);
+});
+
+regression('M3 ranking stays within valid comparison groups', () => {
+  const video = (id, platform, duration, multiple, creator_handle) => ({
+    ...vid, id, platform, duration, creator_handle, url: 'https://www.youtube.com/watch?v=' + id,
+    baseline: { multiple, median_views: 100, posts: 8 },
+  });
+  const vids = [
+    video('short', 'Youtube', 122, 2, 'alice'),
+    video('long', 'Youtube', 1020, 9, 'alice'),
+    video('reel', 'Instagram', 28, 4, 'alice'),
+    video('short2', 'Youtube', 60, 1.5, 'alice'),
+    video('short3', 'Youtube', 60, 8, 'bob'),
+  ];
+  const loaded = { dir, vids, an: { videos: Object.fromEntries(vids.map((v) => [v.id, GOOD])) } };
+  const rows = tableRows(loaded);
+  assert.deepEqual(Object.fromEntries(vids.map((v) => [v.id, rows[v.id].rank])), { short: '1', long: '', reel: '1', short2: '2', short3: '1' });
+  assert.equal(rows.long.multiple, '');
+  const report = render(dir, loaded);
+  assert.doesNotMatch(report, /class="lead"/);
+  const longRow = report.match(/<li><a href="#vlong"[^]*?<\/li>/)[0];
+  assert.doesNotMatch(longRow, /<b>#\d/);
+});
+
+regression('L3 an unranked board keeps raw views', () => {
+  const vids = [{ ...vid, baseline: {} }, { ...vid, id: '2', baseline: {}, stats: { views: 2222 } }];
+  const report = render(dir, { dir, vids, an: { videos: { 1: GOOD, 2: GOOD } } });
+  const board = report.match(/class="board flat"[\s\S]*?<\/section>/)[0];
+  assert.match(board, /1\.0K views[\s\S]*2\.2K views/);
 });
 
 let failedRegressions = 0;
