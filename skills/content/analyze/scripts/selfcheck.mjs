@@ -54,13 +54,13 @@ function youtubeFixture(posts, entries = []) {
       if (post.limited && args.includes('--write-subs') && args.includes('--write-auto-subs')) return { status: 1, stderr: 'Unable to download video subtitles: HTTP Error 429' };
       if (post.limited && args.some((arg) => /^(--write-(?:auto-)?subs|--sub-(?:langs|format))$/.test(arg))) throw Error('retry still requests captions');
       const stem = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', post.id);
-      fs.writeFileSync(stem + '.info.json', JSON.stringify({
+      const stdout = JSON.stringify({
         id: post.id, webpage_url: url, extractor_key: 'Youtube',
         uploader_id: '@source.name', duration: 3, view_count: 800, ...post.info
-      }));
+      });
       fs.copyFileSync(post.file, stem + '.mp4');
       if (post.captions) fs.writeFileSync(stem + '.en.vtt', post.captions);
-      return { status: 0, stdout: '' };
+      return { status: 0, stdout };
     };
   `);
 }
@@ -356,13 +356,15 @@ test('guest-downloader', () => {
   `);
   const fetch = cli('fetch', [work('guest'), photo.url, 'https://www.tiktok.com/@alice/video/42'], fixture);
   const scout = cli('scout', ['https://www.tiktok.com/@alice'], fixture);
-  for (const [result, expectedCalls] of [[fetch, 2], [scout, 2]]) {
+  for (const result of [fetch, scout]) {
     assert.equal(result.status, 1, result.stderr);
     const calls = result.stdout.trim().split('\n');
-    assert.equal(calls.length, expectedCalls, result.stderr);
+    assert.equal(calls.length, 2, result.stderr);
     for (const line of calls) {
       const args = JSON.parse(line);
       assert.ok(args.includes('--ignore-config') && args.includes('--no-plugin-dirs'));
+      assert.ok(!args.includes('--write-info-json'));
+      if (result === fetch) assert.ok(args.includes('--dump-json') && args.includes('--no-simulate'));
       assert.ok(!args.some((arg) => /^(?:--(?:cookies?|config-locations|plugin-dirs|add-headers?|username|password|netrc)(?:[-=]|$)|-[unp])/.test(arg)), line);
     }
   }

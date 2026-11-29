@@ -495,24 +495,24 @@ export function readTranscript(dir, media, transcribe) {
 const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
 
 function downloadWithYtDlp(url, dir) {
-  const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
+  // yt-dlp metadata can include guest cookies. Read it from stdout without writing an info file.
+  const args = ['--no-playlist', '--playlist-items', '1', '--dump-json', '--no-simulate', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
   const youtube = ['youtube.com', 'youtu.be'].includes(platform(url));
   if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
-  let transcript_note;
+  let metadata, transcript_note;
   try {
-    publicTransport(url, [...args, ...captionArgs]);
+    metadata = publicTransport(url, [...args, ...captionArgs]);
   } catch (error) {
     if (!youtube || !/Unable to download video subtitles[^\r\n]*(?:\b429\b|Too Many Requests)/i.test(error.message)) throw error;
-    publicTransport(url, args);
+    metadata = publicTransport(url, args);
     transcript_note = 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable';
   }
-  const files = fs.readdirSync(dir);
-  if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
-  const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
-  if (!infoFile || !media) throw new Error(`yt-dlp gave no ${infoFile ? 'video file' : 'metadata'}`);
-  const info = JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
-  if (info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
+  const rows = metadata.trim().split('\n');
+  const media = fs.readdirSync(dir).find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
+  if (!metadata.trim() || !media) throw new Error(`yt-dlp gave no ${metadata.trim() ? 'video file' : 'metadata'}`);
+  const info = JSON.parse(rows[0]);
+  if (rows.length > 1 || info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
   if (typeof info.id !== 'string' || !/^[\w-]+$/.test(info.id)) throw new Error(`unexpected video id ${JSON.stringify(info.id)}`); // it becomes a folder name
   return { info, media: path.join(dir, media), transcript_note };
 }
@@ -550,7 +550,7 @@ async function build(url, dir, { keep, transcribe }, grids) {
     transcript_note, transcript, transcript_words, ...speechMetrics(transcript, media.duration, transcript_words, playback),
   };
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
-  for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
+  for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
   return video;
 }
 
