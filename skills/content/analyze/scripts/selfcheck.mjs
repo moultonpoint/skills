@@ -291,6 +291,13 @@ for (const options of [['--no-playlist'], ['--flat-playlist']]) {
   assert.deepEqual(youtube, ['--ignore-config', '--js-runtimes', 'node', '--remote-components', 'ejs:github', ...options, '--', url]);
   const short = 'https://vm.tiktok.com/test';
   assert.deepEqual(downloaderArgs(options, short, 'chrome'), ['--ignore-config', ...options, '--cookies-from-browser', 'chrome', '--', short]);
+  for (const url of [short, 'https://www.tiktok.com/@profile']) {
+    const args = downloaderArgs(options, url);
+    const root = args[args.indexOf('--plugin-dirs') + 1];
+    assert.deepEqual(args, ['--ignore-config', ...options, '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
+      '--plugin-dirs', root, '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process', '--', url]);
+    assert.ok(fs.existsSync(path.join(root, 'analyze/yt_dlp_plugins/postprocessor/analyze_strict_cookies.py')));
+  }
 }
 assert.deepEqual([0, 1, 2].map(n => batchStatus(n, 2)), [0, 3, 1]);
 assert.throws(() => run('analyze-missing-command', []), /analyze-missing-command not found; install it/);

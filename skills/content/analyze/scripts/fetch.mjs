@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { downloadInstagramReel, instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 export function run(cmd, args, { stderr = false } = {}) {
@@ -175,11 +175,18 @@ export function platform(url) {
   return u.hostname.match(supportedHost)[1];
 }
 
+const strictTikTokArgs = [
+  '--no-cookies', '--no-cookies-from-browser', '--no-plugin-dirs',
+  '--plugin-dirs', fileURLToPath(new URL('./yt-dlp-plugins/', import.meta.url)),
+  '--use-postprocessor', 'AnalyzeStrictCookies:when=pre_process',
+];
+
 export function downloaderArgs(options, url, cookies) {
   const host = platform(url);
   const youtube = host === 'youtube.com' || host === 'youtu.be';
   return ['--ignore-config', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
-    ...options, ...(cookies ? ['--cookies-from-browser', cookies] : []), '--', new URL(url).href];
+    ...options, ...(cookies ? ['--cookies-from-browser', cookies] : host === 'tiktok.com' ? strictTikTokArgs : []),
+    '--', new URL(url).href];
 }
 
 // The creator's 30 most recent posts from the flat channel list (no downloads). null when there is no list for this platform.
