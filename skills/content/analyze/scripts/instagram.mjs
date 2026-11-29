@@ -146,11 +146,10 @@ export function parseInstagramReel(html, id) {
   const date = utcDate(timestamp(reel.taken_at));
   const counts = observedCounts(reel, 'Instagram public Reel', ['view_count', 'play_count']);
   const alternate = observedCounts(reel, 'Instagram public Reel', [counts.view_metric === 'plays' ? 'view_count' : 'play_count']);
-  const profile = instagramReelsUrl(reel.user?.username);
   return { source, info: {
     id, extractor_key: 'Instagram', webpage_url: `https://www.instagram.com/reel/${id}/`,
     channel: reel.user?.username, uploader: reel.user?.full_name || reel.user?.username,
-    uploader_url: profile?.replace(/reels\/$/, ''),
+    uploader_url: instagramReelsUrl(reel.user?.username)?.replace(/reels\/$/, ''),
     upload_date: date, description: reel.caption?.text,
     ...counts, alternate,
   } };

@@ -409,24 +409,22 @@ function instagramCounts(info, grid, metric) {
 export function instagramComparison(info, reels, nowSec) {
   const reel = reels.find((r) => r.id === info.id);
   const peers = reels.filter((r) => r.pinned !== true && r.view_count != null && !r.approximate_counts?.includes('view_count'));
-  const counts = instagramCounts(info, reel);
-  const peerMetric = counts.view_metric ?? peers[0]?.view_metric;
-  const otherMetric = peerMetric === 'plays' ? 'views' : 'plays';
-
-  function compare(counts, metric) {
+  const primary = instagramCounts(info, reel);
+  const otherMetric = primary.view_metric === 'plays' ? 'views' : 'plays';
+  let fallback;
+  for (const counts of [primary, instagramCounts(info, reel, otherMetric)]) {
+    const metric = counts.view_metric ?? peers[0]?.view_metric;
     const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
     const usual = baselineStats(peers.filter((r) => r.view_metric === metric), info.id, nowSec, exactViews, { observedZeros: true });
-    return { ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
+    const result = { ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
       ...usual, format: 'reel', source: 'Instagram public Reels grid', view_metric: metric,
       ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
         : exactViews == null ? { error: 'exact reel view count unavailable from public sources' } : {}),
     } : { error: 'fewer than 5 usable peers on the public Reels grid' } };
+    if (usual?.multiple != null) return result;
+    fallback ??= result;
   }
-
-  const primary = compare(counts, peerMetric);
-  if (primary.baseline.multiple != null) return primary;
-  const alternate = compare(instagramCounts(info, reel, otherMetric), otherMetric);
-  return alternate.baseline.multiple == null ? primary : alternate;
+  return fallback;
 }
 
 async function viewComparison(info, grids, media) {
@@ -542,7 +540,6 @@ async function build(url, dir, { keep, transcribe }, grids) {
   const { views, likes, comments, gridDate, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
   const v = numberFrom(views, 'count');
   const video = {
-    // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
     upload_date: calendarDate(info.upload_date, { platform: true }) ?? calendarDate(gridDate, { platform: true }),
@@ -670,18 +667,15 @@ if (isMain(import.meta.url)) {
     unlock = lockRun(outDir);
     retireReports(outDir);
     const previous = readFetchResults(outDir);
-    const requested = new Map(urls.map((input) => {
-      const url = publicLink(input);
-      return [url, { input, id: previous.find((attempt) => attempt.url === url)?.id }];
-    }));
-    const attempts = [...previous.filter((attempt) => !requested.has(attempt.url)),
-      ...[...requested].map(([url, { id }]) => ({ url, id, status: 'pending' }))];
+    const requested = new Map(urls.map((input) => [publicLink(input), input]));
+    const pending = [...requested.keys()].map((url) => ({ url, id: previous.find((attempt) => attempt.url === url)?.id, status: 'pending' }));
+    const attempts = previous.filter((attempt) => !requested.has(attempt.url)).concat(pending);
     saveFetchResults(outDir, attempts);
     const grids = new Map();
     let failed = 0;
-    for (const attempt of attempts.filter((item) => item.status === 'pending' && requested.has(item.url))) {
+    for (const attempt of pending) {
       try {
-        const v = await one(requested.get(attempt.url).input, outDir, opts, grids);
+        const v = await one(requested.get(attempt.url), outDir, opts, grids);
         Object.assign(attempt, { status: 'ok', id: v.id });
         const { views, view_metric, approximate_counts } = v.stats;
         const count = views == null ? '' : (approximate_counts?.includes('views') ? '~' : '') + views + ' ' + (view_metric ?? 'views');

@@ -23,12 +23,10 @@ export function rank(entries, nowSec, platform = 'TikTok') {
   const candidates = entries.filter((entry) => entry && (typeof entry.id === 'string' && entry.id.trim() || Number.isSafeInteger(entry.id)));
   const comparable = listingPeers(candidates, platform), batch = baselineStats(comparable, '', nowSec, null);
   const canRank = batch?.posts > MIN_COMPARISON_PEERS;
-  if (!canRank && !youtube) return null;
   const posts = candidates.flatMap((entry) => {
     const views = numberFrom(entry.view_count, 'count'), eligible = comparable.includes(entry);
-    const unverified = youtube && numberFrom(entry.duration, 'duration') == null
-      && !(entry.duration > YOUTUBE_SHORT_MAX_SECONDS || entry.width > entry.height);
-    if (!(views > 0) || (!eligible && !unverified)) return [];
+    if (!(views > 0)) return [];
+    if (!eligible && (numberFrom(entry.duration, 'duration') != null || entry.duration > YOUTUBE_SHORT_MAX_SECONDS || entry.width > entry.height)) return [];
     const multiple = eligible && canRank ? baselineStats(comparable, entry.id, nowSec, views)?.multiple ?? null : null;
     if (multiple == null && !youtube) return [];
     return [{ multiple, views, date: entry.timestamp == null ? null : new Date(entry.timestamp * 1000).toISOString().slice(0, 10),

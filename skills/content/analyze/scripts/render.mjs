@@ -303,8 +303,7 @@ export function scale(ms) {
 // One row per video: views against the creator's own median, with 1× (a typical post) marked.
 function board(vids, an, hooks, label) {
   const facts = (v) => {
-    const x = metrics(v);
-    const usual = usualSummary(x);
+    const x = metrics(v), usual = usualSummary(x);
     return [viewSummary(x), usual && 'usual ' + usual, ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
@@ -604,8 +603,7 @@ if (isMain(import.meta.url)) {
     console.log(sheet);
     console.log(page);
   } catch (error) {
-    console.error('Render failed: ' + error.message);
-    if (flag === '--force' && fs.existsSync(out)) console.error('Previous exports remain in place.');
+    console.error('Render failed: ' + error.message + (flag === '--force' && fs.existsSync(out) ? '\nPrevious exports remain in place.' : ''));
     process.exitCode = 1;
   } finally {
     unlock?.();
