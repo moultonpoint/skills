@@ -126,7 +126,7 @@ test('instagram-report', () => {
     '/reel/rounded/': [[200, reelPage('rounded', { play_count: '1K' })]],
     '/alice/reels/': [[503, 'temporary'], [200, grid]],
   }, file);
-  const result = cli('fetch', [dir, '--keep', reelUrl('rounded'), reelUrl('clip')], options);
+  const result = cli('fetch', [dir, '--keep', reelUrl('rounded'), reelUrl('clip').slice(0, -1)], options);
   ok(result);
   assert.match(result.stdout, /~1000 plays/);
   const saved = json(dir, 'clip/video.json');
@@ -141,6 +141,18 @@ test('instagram-report', () => {
   const rows = table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'));
   assert.deepEqual([rows.clip.plays, rows.clip.multiple, rows.clip.likes, rows.clip.comments, rows.clip.wpm], ['900', '4.5', '44', '0', '']);
   assert.deepEqual([rows.rounded.plays, rows.rounded.upload_date, rows.rounded.plays_per_day, rows.rounded.multiple], ['1000', '', '', '']);
+  const alias = 'https://WWW.INSTAGRAM.COM/reel/clip/?igsh=guest';
+  const retry = cli('fetch', [dir, '--replace', alias], instagramFixture({ '/reel/clip/': [[503, 'temporary']] }));
+  assert.equal(retry.status, 1, retry.stderr);
+  const ledger = json(dir, 'fetch-results.json');
+  assert.deepEqual(ledger.filter(({ url }) => url.includes('/reel/clip')).map(({ id, status }) => [id, status]), [['clip', 'failed']]);
+  // Older ledgers can already contain both spellings.
+  write(dir, 'fetch-results.json', [{ id: 'clip', url: reelUrl('clip'), status: 'ok' }, ...ledger]);
+  assert.deepEqual(load(dir).vids.map(({ id }) => id), ['rounded']);
+  ok(cli('render', [dir]));
+  const csvLines = fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8').split('\n');
+  assert.equal(csvLines.filter((line) => line.includes('/reel/clip')).length, 1);
+  assert.equal(table(csvLines.join('\n')).clip.status, 'failed');
 }, mediaTools);
 
 test('instagram-counts', () => {

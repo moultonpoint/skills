@@ -27,16 +27,13 @@ export function platform(url) {
 
 function publicLink(input) {
   const host = platform(input), url = new URL(input);
+  url.pathname = url.pathname.replace(/\/+$/, '');
   const youtubeId = host === 'youtu.be' ? url.pathname.slice(1)
-    : host === 'youtube.com' && (url.pathname.match(/^\/shorts\/([\w-]+)\/?$/)?.[1] ?? url.searchParams.get('v'));
+    : host === 'youtube.com' && (url.pathname.match(/^\/shorts\/([\w-]+)$/)?.[1] ?? url.searchParams.get('v'));
   if (youtubeId && /^[\w-]+$/.test(youtubeId)) return 'https://www.youtube.com/watch?v=' + youtubeId;
   url.search = '';
   url.hash = '';
-  if (host === 'instagram.com') url.hostname = 'www.' + host;
-  if (host === 'tiktok.com' && /^\/@[\w.-]+\/video\/\d+\/?$/.test(url.pathname)) {
-    url.hostname = 'www.' + host;
-    url.pathname = url.pathname.replace(/\/$/, '');
-  }
+  if (host !== 'youtu.be' && [host, 'm.' + host].includes(url.hostname)) url.hostname = 'www.' + host;
   return url.href;
 }
 
