@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseVtt, wordsToLines, sheetTimes, baselineStats, promoSignals, parseArgs, downloaderArgs, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
+import { parseInstagramReels } from './instagram.mjs';
 
 const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nhello <c>there</c>\n\n00:00:01.500 --> 00:00:03.000\nhello there\n\n00:01:02.250 --> 00:01:04.000\nlater line\n';
 assert.deepEqual(parseVtt(vtt), [
@@ -391,7 +392,25 @@ assert.equal(figures('1.1–1.2M views on 2026-11-24'), '<b class="fig">1.1–1.
 // scout: profile links only, ranked against the settled median, fresh posts flagged but kept out of it
 assert.equal(profileList('https://www.tiktok.com/@kallaway.marketing?lang=en'), 'https://www.tiktok.com/@kallaway.marketing');
 assert.equal(profileList('https://www.youtube.com/@moultonpoint/videos'), 'https://www.youtube.com/@moultonpoint/shorts');
-for (const bad of ['https://www.tiktok.com/@u/video/1', 'https://www.youtube.com/watch?v=x', 'https://www.instagram.com/u/']) assert.throws(() => profileList(bad), /profile/);
+assert.equal(profileList('https://www.instagram.com/NetworkChuck?hl=en'), 'https://www.instagram.com/networkchuck/reels/');
+assert.equal(profileList('https://www.instagram.com/networkchuck/reels/'), 'https://www.instagram.com/networkchuck/reels/');
+for (const bad of ['https://www.tiktok.com/@u/video/1', 'https://www.youtube.com/watch?v=x', 'https://www.instagram.com/reel/ABC/', 'https://www.instagram.com/explore/']) assert.throws(() => profileList(bad), /profile/);
+const grid = (nodes) => `<script type="application/json" data-sjs>${JSON.stringify({ require: [
+  ['RelayPrefetchedStreamCache', 'next', [], ['profile', { __bbox: { result: { data: {
+    xig_user_by_username: { polaris_clips_connection: { edges: nodes.map((node) => ({ node })) } },
+  } } } }]],
+] })}</script>`;
+const reelNode = (code, play_count) => ({ product_type: 'clips', code, play_count, like_count: 25, comment_count: 0 });
+const igReels = parseInstagramReels(grid([
+  { ...reelNode('newest', 1200), clips_tab_pinned_user_ids: ['1'] }, reelNode('older', 300),
+  { ...reelNode('hidden', 999), like_and_view_counts_disabled: true }, reelNode('older', 404),
+  { code: 'photo', product_type: 'feed' },
+]));
+assert.deepEqual(igReels.map((p) => [p.id, p.view_count, p.like_count, p.comment_count, p.pinned]), [
+  ['newest', 1200, 25, 0, true], ['older', 300, 25, 0, false], ['hidden', null, null, 0, false],
+], 'Instagram public grid counts retain order, zeros, missing fields and pin status');
+assert.equal(igReels[0].url, 'https://www.instagram.com/reel/newest/');
+assert.deepEqual(parseInstagramReels('<title>Log in</title>'), []);
 assert.equal(rank([1, 2, 3, 4, 5].map((i) => ({ view_count: i * 100, timestamp: 1 })), 1e9), null, 'five settled posts leave each only 4 peers, short of the 5 fetch needs');
 const ranked = rank([...[1, 2, 3, 4, 5, 6].map((i) => ({ view_count: i * 100, timestamp: 1, url: 'https://x/' + i, title: 'p' + i })), { view_count: 9000, timestamp: 1e9, url: 'javascript:x' }], 1e9 + 60);
 assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 25.71, true, null, 2]); // 600 against the other five (median 300), as fetch measures it

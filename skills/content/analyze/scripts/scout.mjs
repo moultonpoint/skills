@@ -5,14 +5,19 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { platform, channelEntries } from './fetch.mjs';
+import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 
-// TikTok @handle pages and YouTube channel pages; a single video link belongs to fetch.mjs.
+// A single video link belongs to fetch.mjs.
 export function profileList(url) {
   const host = platform(url), u = new URL(url), seg = u.pathname.split('/').filter(Boolean);
   if (host === 'tiktok.com' && seg.length === 1 && /^@[\w.-]+$/.test(seg[0])) return `https://www.tiktok.com/${seg[0]}`;
   if (host === 'youtube.com' && (/^@[\w.-]+$/.test(seg[0]) || (['channel', 'c', 'user'].includes(seg[0]) && seg[1])) && !['watch', 'shorts'].includes(seg[0]))
     return `https://www.youtube.com/${seg.slice(0, seg[0].startsWith('@') ? 1 : 2).join('/')}/shorts`;
-  throw new Error('expected a TikTok profile (tiktok.com/@name) or YouTube channel link; Instagram profiles are not supported');
+  if (host === 'instagram.com' && (seg.length === 1 || (seg.length === 2 && seg[1] === 'reels'))) {
+    const list = instagramReelsUrl(seg[0]);
+    if (list) return list;
+  }
+  throw new Error('expected a TikTok or Instagram profile or a YouTube channel link');
 }
 
 export function rank(entries, nowSec) {
@@ -38,8 +43,18 @@ if (isMain()) {
     if (!url || extra.length || (flag && (flag !== '--cookies-from-browser' || !['chrome', 'firefox', 'safari', 'edge', 'brave'].includes(browser)))) throw new Error('usage: scout.mjs <profile-url> [--cookies-from-browser chrome|firefox|safari|edge|brave]');
     list = profileList(url);
   } catch (e) { console.error(e.message); process.exit(2); }
-  const r = rank(channelEntries(list, browser), Date.now() / 1000);
-  if (!r) { console.error('fewer than 6 settled posts with view counts; try again or check the link'); process.exit(1); }
-  for (const p of r.posts) console.log(`${p.multiple.toFixed(2).padStart(6)}x\t${p.views}\t${p.date ?? '?'}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);
-  console.log(JSON.stringify({ median_views: r.median_views, outliers: r.posts.filter((p) => p.multiple >= 2 && !p.fresh).length, posts: r.posts.length }));
+  try {
+    if (platform(list) === 'instagram.com') {
+      if (browser) throw new Error('Instagram scout reads the public grid without browser cookies');
+      const reels = await instagramReels(list);
+      console.log('url\tviews\tlikes\tcomments\tpinned');
+      for (const p of reels) console.log([p.url, p.view_count ?? '', p.like_count ?? '', p.comment_count ?? '', p.pinned ? 'yes' : ''].join('\t'));
+      console.log(JSON.stringify({ posts: reels.length }));
+    } else {
+      const r = rank(channelEntries(list, browser), Date.now() / 1000);
+      if (!r) throw new Error('fewer than 6 settled posts with view counts; try again or check the link');
+      for (const p of r.posts) console.log(`${p.multiple.toFixed(2).padStart(6)}x\t${p.views}\t${p.date ?? '?'}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);
+      console.log(JSON.stringify({ median_views: r.median_views, outliers: r.posts.filter((p) => p.multiple >= 2 && !p.fresh).length, posts: r.posts.length }));
+    }
+  } catch (e) { console.error(e.message); process.exitCode = 1; }
 }
