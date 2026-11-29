@@ -124,9 +124,10 @@ const vsNormal = (v) => {
   const b = comparisonEvidence(v);
   if (v.platform === 'Youtube' && playbackDuration(v) > YOUTUBE_SHORT_MAX_SECONDS) return 'YouTube video exceeds Shorts length.';
   if (b.median_views == null) return `No usual to compare${v.baseline?.error ? `: ${esc(v.baseline.error)}` : ''}.`;
-  const source = b.source === 'Instagram public Reels grid' ? 'reels from the public grid' : 'recent posts';
+  const grid = b.source === 'Instagram public Reels grid';
+  const source = grid ? 'reels from the public grid' : 'recent posts';
   const time = b.from ? ` since ${day(b.from)}` : '';
-  return `Their usual is the middle of ${b.posts} other ${source}${time}. Undated posts can enter the comparison.`;
+  return `Their usual is the middle of ${b.posts} other ${source}${time}. Undated posts can enter the comparison.${grid ? ' Reels with unknown pin status can enter.' : ''}`;
 };
 
 const ext = (u, t) => URL.canParse(u) && ['https:', 'http:'].includes(new URL(u).protocol) ? `<a href="${esc(new URL(u).href)}" target="_blank" rel="noopener">${t}<span class="sr"> (new tab)</span></a>` : t;

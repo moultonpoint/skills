@@ -145,13 +145,14 @@ export function parseInstagramReel(html, id) {
   if (!source || reel.product_type !== 'clips') throw new Error('Instagram public Reel page exposed no downloadable video');
   const date = utcDate(timestamp(reel.taken_at));
   const counts = observedCounts(reel, 'Instagram public Reel', ['view_count', 'play_count']);
+  const alternate = observedCounts(reel, 'Instagram public Reel', [counts.view_metric === 'plays' ? 'view_count' : 'play_count']);
   const profile = instagramReelsUrl(reel.user?.username);
   return { source, info: {
     id, extractor_key: 'Instagram', webpage_url: `https://www.instagram.com/reel/${id}/`,
     channel: reel.user?.username, uploader: reel.user?.full_name || reel.user?.username,
     uploader_url: profile?.replace(/reels\/$/, ''),
     upload_date: date, description: reel.caption?.text,
-    ...counts,
+    ...counts, alternate,
   } };
 }
 

@@ -153,6 +153,18 @@ test('instagram-report', () => {
   const csvLines = fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8').split('\n');
   assert.equal(csvLines.filter((line) => line.includes('/reel/clip')).length, 1);
   assert.equal(table(csvLines.join('\n')).clip.status, 'failed');
+
+  const offGrid = work('off-grid');
+  const peers = Array.from({ length: 6 }, (_, i) => reelNode('peer' + i, 100));
+  ok(cli('fetch', [offGrid, reelUrl('offgrid')], instagramFixture({
+    '/reel/offgrid/': [[200, reelPage('offgrid', { view_count: 800, play_count: 1000 })]],
+    '/alice/reels/': [[200, profilePage(peers)]],
+  }, file)));
+  write(offGrid, 'analysis.json', analysis('offgrid'));
+  ok(cli('render', [offGrid]));
+  const scored = table(fs.readFileSync(path.join(offGrid, 'metrics.csv'), 'utf8')).offgrid;
+  assert.deepEqual([scored.views, scored.plays, scored.multiple], ['', '1000', '10']);
+  assert.match(fs.readFileSync(path.join(offGrid, 'report.html'), 'utf8'), /6 other reels.*unknown pin status/);
 }, mediaTools);
 
 test('instagram-counts', () => {

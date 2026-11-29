@@ -386,13 +386,14 @@ function baseline(info, media) {
   return usual ? { ...usual, format: platform === 'Youtube' ? 'short' : 'video' } : { error: 'fewer than 5 usable posts' };
 }
 
-function instagramCounts(info, grid) {
+function instagramCounts(info, grid, metric) {
   const hidden = info.hidden_counts || grid?.hidden_counts;
   const approximate_counts = [];
   const result = {};
   for (const [name, field] of [['views', 'view_count'], ['likes', 'like_count'], ['comments', 'comment_count']]) {
     if (hidden && name !== 'comments') { result[name] = null; continue; }
-    const candidates = (name === 'views' ? [grid, info] : [info, grid]).filter(Boolean);
+    const candidates = name === 'views' ? [grid, info, info.alternate].filter((x) => x && (!metric || x.view_metric === metric))
+      : [info, grid].filter(Boolean);
     const found = candidates.find((x) => x[field] != null && !x.approximate_counts?.includes(field))
       ?? candidates.find((x) => x[field] != null);
     result[name] = found?.[field] ?? null;
@@ -407,20 +408,25 @@ function instagramCounts(info, grid) {
 
 export function instagramComparison(info, reels, nowSec) {
   const reel = reels.find((r) => r.id === info.id);
-  const counts = instagramCounts(info, reel);
   const peers = reels.filter((r) => r.pinned !== true && r.view_count != null && !r.approximate_counts?.includes('view_count'));
+  const counts = instagramCounts(info, reel);
   const peerMetric = counts.view_metric ?? peers[0]?.view_metric;
-  const sameField = peers.filter((r) => r.view_metric === peerMetric);
-  const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
-  const usual = baselineStats(sameField, info.id, nowSec, exactViews, { observedZeros: true });
-  return {
-    ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
-      ...usual, format: 'reel', source: 'Instagram public Reels grid',
-      view_metric: peerMetric,
+  const otherMetric = peerMetric === 'plays' ? 'views' : 'plays';
+
+  function compare(counts, metric) {
+    const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
+    const usual = baselineStats(peers.filter((r) => r.view_metric === metric), info.id, nowSec, exactViews, { observedZeros: true });
+    return { ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
+      ...usual, format: 'reel', source: 'Instagram public Reels grid', view_metric: metric,
       ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
         : exactViews == null ? { error: 'exact reel view count unavailable from public sources' } : {}),
-    } : { error: 'fewer than 5 usable peers on the public Reels grid' },
-  };
+    } : { error: 'fewer than 5 usable peers on the public Reels grid' } };
+  }
+
+  const primary = compare(counts, peerMetric);
+  if (primary.baseline.multiple != null) return primary;
+  const alternate = compare(instagramCounts(info, reel, otherMetric), otherMetric);
+  return alternate.baseline.multiple == null ? primary : alternate;
 }
 
 async function viewComparison(info, grids, media) {
