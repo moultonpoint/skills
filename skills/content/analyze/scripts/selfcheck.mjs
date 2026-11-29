@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, creatorHandle, channelCreator, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
-import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
+import { render, load, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
 
@@ -789,6 +789,99 @@ regression('L5 transient Instagram grid failures retry across reels', () => {
   const baselines = reels.map((id) => JSON.parse(fs.readFileSync(path.join(output, id, 'video.json'))).baseline);
   assert.match(baselines[0].error, /503/);
   assert.deepEqual(baselines.slice(1).map((b) => b.multiple), [5, 5]);
+});
+
+function vfrMedia() {
+  const file = path.join(dir, 'reordered.mp4');
+  if (!fs.existsSync(file)) run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=64x96:r=1:d=5',
+    '-vf', "setpts='if(eq(N,4),10,2*N)'", '-fps_mode', 'vfr', '-c:v', 'libx264', '-threads', '1',
+    '-x264-params', 'bframes=3:b-adapt=0:scenecut=0', file]);
+  return file;
+}
+function fetchFixtureMedia(name, file, { extra = '', captions } = {}) {
+  const meta = { id: name, extractor_key: 'Youtube', webpage_url: 'https://www.youtube.com/watch?v=' + name, duration: 3 };
+  const preload = withPreload(`
+    import subprocess from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = subprocess.spawnSync;
+    subprocess.spawnSync = (cmd, args, opts) => {
+      if (cmd !== 'yt-dlp') return spawn(cmd, args, opts);
+      const stem = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', ${JSON.stringify(name)});
+      fs.writeFileSync(stem + '.info.json', ${JSON.stringify(JSON.stringify(meta))});
+      fs.copyFileSync(${JSON.stringify(file)}, stem + '.mp4');
+      const captions = ${JSON.stringify(captions ?? null)};
+      if (captions) fs.writeFileSync(stem + '.en.vtt', captions);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    ${extra}
+    syncBuiltinESMExports();
+  `);
+  const output = path.join(dir, 'media-' + name);
+  const result = cli('./fetch.mjs', [output, meta.webpage_url], preload);
+  assert.equal(result.status, 0, result.stderr);
+  const video = JSON.parse(fs.readFileSync(path.join(output, name, 'video.json')));
+  return { dir: output, vids: [video], an: { videos: { [name]: GOOD } } };
+}
+
+regression('H6 presentation-order VFR opening uses the nearest actual frames', () => {
+  if (!mediaTools) { console.log('H6 VFR integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  const file = vfrMedia();
+  const packets = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'json', file]));
+  assert.deepEqual(packets.packets.map((p) => Number(p.pts_time)), [0, 10, 4, 2, 6]);
+  const loaded = fetchFixtureMedia('vfr', file);
+  assert.deepEqual(loaded.vids[0].frames.hook.times, [0, 0, 0, 2, 2, 2]);
+  assert.match(render(loaded.dir, loaded), /opening frames at 0, 0, 0, 2, 2, 2 seconds/);
+});
+
+regression('M10 a precise cut marks its own opening tile', () => {
+  if (!mediaTools) { console.log('M10 cut integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  const file = path.join(dir, 'cut-29-7.mp4');
+  run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=297/10:d=3.03',
+    '-vf', "drawbox=c=white:t=fill:enable='gte(n,15)'", '-c:v', 'libx264', file]);
+  const loaded = fetchFixtureMedia('precise-cut', file);
+  assert.equal(loaded.vids[0].shots.cuts[0], 0.505051);
+  assert.match(render(loaded.dir, loaded), /<span class="cut"><i class="f1"><\/i>0\.505051\u00a0s/);
+});
+
+regression('L4 repeated opening tiles work without hard links', () => {
+  if (!mediaTools) { console.log('L4 repeated-frame integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  const file = path.join(dir, 'sparse.mp4');
+  run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=1:d=4', '-c:v', 'libx264', file]);
+  const loaded = fetchFixtureMedia('no-hard-links', file, { extra: "fs.linkSync = () => { throw new Error('hard links not supported'); };" });
+  assert.deepEqual(loaded.vids[0].frames.hook.times, [0, 0, 1, 1, 2, 2]);
+  assert.ok(fs.statSync(path.join(loaded.dir, 'no-hard-links', 'hook.jpg')).size > 0);
+});
+
+regression('M7 spoken parentheses and stage cues use one speech definition', () => {
+  assert.deepEqual(speechMetrics([{ start: 0, end: 2, text: 'yes (I mean it)' }]), { words: 4, speech_span: { start: 0, end: 2 }, wpm: 120 });
+  const music = { ...vid, transcript: [{ start: 0, end: 3, text: '[Music]' }] };
+  const visual = { ...GOOD, hook: { visual: 'Camera pans across a desk' } };
+  assert.deepEqual(check({ videos: { 1: visual } }, [music]), []);
+  assert.deepEqual([metrics(music).first_word_s, metrics(music).words_first_3s, metrics(music).wpm], [null, null, null]);
+});
+
+regression('M8 timed speech cannot exceed probed playback', () => {
+  if (!mediaTools) { console.log('M8 caption integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  const file = path.join(dir, 'speech-303.mp4');
+  run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=100:d=3.03', '-c:v', 'libx264', file]);
+  const captions = 'WEBVTT\n\n00:00:02.000 --> 00:00:06.000\nyes I mean it';
+  const { vids: [saved] } = fetchFixtureMedia('bounded', file, { captions });
+  assert.equal(saved.speech_span.end, 3.03);
+  assert.equal(saved.wpm, 233);
+  assert.equal(metrics(saved).wpm, 233);
+});
+
+regression('M9 saved whole-video WPM is recomputed from legacy timed captions', () => {
+  const work = fs.mkdtempSync(path.join(dir, '.legacy-wpm-'));
+  fs.mkdirSync(path.join(work, '1'));
+  // The reviewed archived Short contains 416 spoken words over 124.28 seconds of captions.
+  const tx = [{ start: 0, end: 124.28, text: ['hi', 'there', 'now', ...Array(413).fill('word')].join(' ') }];
+  fs.writeFileSync(path.join(work, '1', 'video.json'), JSON.stringify({ ...vid, duration: 122, wpm: 205, transcript: tx }));
+  fs.writeFileSync(path.join(work, 'analysis.json'), JSON.stringify({ videos: { 1: { ...GOOD, hook: { spoken: 'hi there now' } } } }));
+  const csvRow = tableRows({ ...load(work), dir: work })['1'];
+  assert.equal(csvRow.wpm, '201');
+  assert.match(render(work), /201\u00a0<small>wpm<\/small>/);
 });
 
 let failedRegressions = 0;

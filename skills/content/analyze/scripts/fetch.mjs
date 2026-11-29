@@ -2,8 +2,10 @@
 // node fetch.mjs <outDir> <url> [url...] [options]; see ../SKILL.md
 // Per video, writes <outDir>/<id>/: video.json (stats, transcript, shot cuts), hook.jpg (first 3 s), sheet.jpg (whole video).
 // The mp4 is only needed for frames and is deleted afterwards unless --keep.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { downloadInstagramReel, instagramReels, instagramReelsUrl } from './instagram.mjs';
@@ -62,12 +64,22 @@ export function wordsToLines(words) {
   return out.map(({ n, ...l }) => l);
 }
 
-export function speechMetrics(transcript) {
+const stage = /\s*(?:background music|music(?: playing| fades? (?:in|out))?|applause|clapping|laugh(?:s|ter|ing)?|cheering|sighs?|gasps?|silence|inaudible|crosstalk|sound effects?|beep(?:s|ing)?)\s*/i;
+const stageCue = new RegExp(`\\[` + stage.source + `\\]|\\(` + stage.source + `\\)|[♪♫]+`, 'gi');
+
+export function spokenLines(transcript, duration = Infinity) {
+  return transcript.flatMap(({ text, start, end }) => {
+    const spoken = String(text ?? '').replace(stageCue, ' ').trim();
+    const words = spoken.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+    if (!words || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= duration || end < start) return [];
+    return [{ text: spoken, start, end: Math.min(end, duration), words }];
+  });
+}
+
+export function speechMetrics(transcript, mediaDuration) {
   let words = 0, start = Infinity, end = -Infinity;
-  for (const line of transcript) {
-    const spoken = line.text.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
-    if (!spoken.length) continue;
-    words += spoken.length;
+  for (const line of spokenLines(transcript, mediaDuration ?? Infinity)) {
+    words += line.words;
     start = Math.min(start, line.start);
     end = Math.max(end, line.end);
   }
@@ -75,10 +87,23 @@ export function speechMetrics(transcript) {
   return { words, speech_span: span > 0 ? { start, end } : null, wpm: span > 0 ? Math.round(words * 60 / span) : null };
 }
 
-function shotCuts(mp4) {
-  // A 0.2 threshold catches cuts that change only one pane of a split layout.
-  const log = run('ffmpeg', ['-hide_banner', '-i', mp4, '-vf', "select='gt(scene,0.2)',showinfo", '-an', '-f', 'null', '-'], { stderr: true });
-  return [...log.matchAll(/pts_time:([\d.]+)/g)].map((m) => +(+m[1]).toFixed(2));
+const ptsSeconds = (time, start) => +(time - start).toFixed(6);
+
+function probeMedia(mp4) {
+  const { format } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_entries', 'format=start_time,duration', '-of', 'json', mp4]));
+  const reported = Number(format.duration);
+  return { start: Number(format.start_time) || 0, duration: reported > 0 ? reported : null };
+}
+
+function shotCuts(mp4, start) {
+  // Use decoded presentation ticks for comparison with opening frames. showinfo's pts_time loses precision on longer clips.
+  const log = run('ffmpeg', ['-hide_banner', '-copyts', '-i', mp4, '-map', '0:v:0',
+    '-vf', "select='gt(scene,0.2)',showinfo", '-an', '-f', 'null', '-'], { stderr: true });
+  const timeBase = /config in time_base: (\d+)\/(\d+)/.exec(log);
+  if (!timeBase) return [];
+  return [...log.matchAll(/\bpts:\s*(-?\d+)\s+pts_time:/g)]
+    .map((m) => ptsSeconds(Number(m[1]) * Number(timeBase[1]) / Number(timeBase[2]), start))
+    .filter((time) => time > 0);
 }
 
 // Sheet times: the middle of every shot, plus one every 4 s inside long shots; at most 48, spread evenly
@@ -106,12 +131,31 @@ export function nearestOpeningFrames(sourceTimes, duration) {
   return picked;
 }
 
-function openingFrames(mp4, dur, dir) {
-  // Read ahead of the final 2.5 s target so it can choose a frame on either side.
-  const probe = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', '%+6',
-    '-show_entries', 'format=start_time:frame=best_effort_timestamp_time', '-of', 'json', mp4]));
-  const start = Number(probe.format?.start_time) || 0;
-  const times = (probe.frames || []).map((f) => +(Number(f.best_effort_timestamp_time) - start).toFixed(6));
+async function openingTimestamps(mp4, duration, start) {
+  const target = Math.ceil(Math.min(duration, 3) * 2) / 2 - 0.5;
+  // Decode from the start. A packet-based read interval can stop on a future reference frame
+  // before the earlier B-frames have been decoded and put in presentation order.
+  const probe = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'compact=p=1:nk=0', mp4]);
+  const closed = once(probe, 'close').then(([status]) => status, (error) => { return error; });
+  const times = [];
+  let stderr = '', bracketed = false;
+  probe.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  for await (const line of createInterface({ input: probe.stdout })) {
+    if (!/^frame(?:\||$)/.test(line)) continue;
+    const value = line.match(/\bbest_effort_timestamp_time=([^|]+)/)?.[1];
+    const time = ptsSeconds(Number(value), start);
+    times.push(time);
+    if (time >= target) { bracketed = true; probe.kill(); break; }
+  }
+  const status = await closed;
+  if (status instanceof Error) throw status;
+  if (!bracketed && status !== 0) throw new Error(`ffprobe: ${stderr.trim() || 'opening frame probe failed'}`);
+  return times;
+}
+
+async function openingFrames(mp4, dur, start, dir) {
+  const times = await openingTimestamps(mp4, dur, start);
   const picks = nearestOpeningFrames(times, dur);
   if (!picks.length) throw new Error('no timestamped video frames in the opening');
   const indices = [...new Set(picks.map((p) => p.index))];
@@ -125,15 +169,15 @@ function openingFrames(mp4, dur, dir) {
       const numbered = (prefix, i) => path.join(tmp, `${prefix}-${String(i + 1).padStart(3, '0')}.png`);
       run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-map', '0:v:0', '-vf', select, '-fps_mode', 'passthrough',
         '-frames:v', String(indices.length), path.join(tmp, 'source-%03d.png')]);
-      for (const [i, p] of picks.entries()) fs.linkSync(numbered('source', indices.indexOf(p.index)), numbered('tile', i));
+      for (const [i, p] of picks.entries()) fs.copyFileSync(numbered('source', indices.indexOf(p.index)), numbered('tile', i));
       run('ffmpeg', ['-loglevel', 'error', '-y', '-i', path.join(tmp, 'tile-%03d.png'), '-vf', 'tile=6x1', '-frames:v', '1', out]);
     } finally { fs.rmSync(tmp, { recursive: true }); }
   }
   return { every_s: 0.5, frames: picks.length, times: picks.map((p) => p.time) };
 }
 
-function frames(mp4, cuts, dur, dir) {
-  const hook = openingFrames(mp4, dur, dir);
+async function frames(mp4, cuts, dur, start, dir) {
+  const hook = await openingFrames(mp4, dur, start, dir);
   const times = sheetTimes(cuts, dur), fd = fs.mkdtempSync(path.join(dir, '.f-'));
   // A seek within the last ~0.3 s can land past the final frame and write nothing; clamp it.
   times.forEach((t, i) => run('ffmpeg', ['-loglevel', 'error', '-y', '-ss', String(Math.min(t, Math.max(0, dur - 0.3))), '-i', mp4, '-frames:v', '1', '-vf', 'scale=240:-2', path.join(fd, `${String(i).padStart(3, '0')}.jpg`)]));
@@ -399,25 +443,28 @@ async function build(url, dir, { keep, transcribe }, grids) {
     : downloadWithYtDlp(url, dir);
   const { transcript, transcript_source } = readTranscript(dir, mp4, transcribe);
 
-  const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
-  const cuts = shotCuts(mp4);
-  const fr = frames(mp4, cuts, dur, dir);
+  const media = probeMedia(mp4);
+  const dur = info.duration || media.duration;
+  if (!dur) throw new Error('video duration is unavailable');
+  const playback = media.duration ?? dur;
+  const cuts = shotCuts(mp4, media.start);
+  const fr = await frames(mp4, cuts, playback, media.start, dir);
   const { views, likes, comments, baseline: usual, ...countEvidence } = await viewComparison(info, grids, dur);
   const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: info.upload_date, duration: dur, caption: info.description || info.title,
+    upload_date: info.upload_date, duration: dur, media_duration: media.duration, caption: info.description || info.title,
     stats: { views, likes, comments, ...countEvidence, shares: info.repost_count, saves: info.save_count ?? null },
     // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
     rates: v ? { like_pct: pctOf(likes, v, 2), comment_pct: pctOf(comments, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
     followers: info.channel_follower_count ?? null, fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
-    shots: { count: cuts.length + 1, avg_len_s: +(dur / (cuts.length + 1)).toFixed(2), cuts },
+    shots: { count: cuts.length + 1, avg_len_s: +(playback / (cuts.length + 1)).toFixed(2), cuts },
     frames: fr, transcript_source: !transcript.length && transcript_note ? `none: ${transcript_note}` : transcript_source,
-    transcript_note, transcript, ...speechMetrics(transcript),
+    transcript_note, transcript, ...speechMetrics(transcript, media.duration),
   };
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
   for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));

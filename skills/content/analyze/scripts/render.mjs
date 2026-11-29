@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
+import { speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
 import { checkAnalysisNumbers } from './analysis-numbers.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -88,10 +88,12 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
     if (!Array.isArray(a.structure) || !a.structure.length) out.push(`${v.id}: structure is empty`);
     // The hook is the opening: whole words from the first 10 s of the transcript (or its first 3 lines if speech starts later),
     // at least 3 words unless the opening itself is shorter.
-    const early = v.transcript.filter((l) => l.start < 10), open = norm((early.length ? early : v.transcript.slice(0, 3)).map((l) => l.text).join(' '));
+    const speech = spokenLines(v.transcript, v.media_duration ?? Infinity);
+    const early = speech.filter((l) => l.start < 10);
+    const open = norm((early.length ? early : speech.slice(0, 3)).map((l) => l.text).join(' '));
     const hook = norm(typeof a.hook?.spoken === 'string' ? a.hook.spoken : ''), need = Math.min(3, open.split(' ').filter(Boolean).length);
     // No speech (music or text-only video): nothing to quote, so the hook must be described on screen instead.
-    if (!open) { if (hook) out.push(`${v.id}: the video has no transcript, leave hook.spoken empty`); if (!String(a.hook?.text_on_screen || a.hook?.visual || '').trim()) out.push(`${v.id}: no speech, so hook.text_on_screen or hook.visual is required`); }
+    if (!open) { if (hook) out.push(`${v.id}: the video has no timed speech, leave hook.spoken empty`); if (!String(a.hook?.text_on_screen || a.hook?.visual || '').trim()) out.push(`${v.id}: no speech, so hook.text_on_screen or hook.visual is required`); }
     else if (!hook) out.push(`${v.id}: hook.spoken is empty`);
     else if (!` ${open} `.includes(` ${hook} `) || hook.split(' ').length < need) out.push(`${v.id}: hook.spoken is not an exact quote of at least ${need} words from the transcript's opening`);
     // Platforms report whole seconds and captions can run past them, so the last beat may end at the later of the two, rounded up.
@@ -201,15 +203,17 @@ export function metrics(v, asOf) {
   const counts = [s.likes, s.comments, s.shares, s.saves].map(n).filter((x) => x != null);
   const age = Number.isFinite(up) && Number.isFinite(now) ? Math.max(1, Math.round((now - up) / 864e5)) : null;
   const tx = Array.isArray(v.transcript) ? v.transcript : [];
+  const speech = spokenLines(tx, v.media_duration ?? Infinity);
+  const { wpm, words, speech_span } = speechMetrics(tx, v.media_duration);
   // Words spoken in the first 3 s, splitting a caption line that runs past 3 s by time.
-  const first3 = tx.reduce((k, l) => (l.start >= 3 ? k : k + l.text.split(/\s+/).filter(Boolean).length * Math.min(1, (3 - l.start) / Math.max(l.end - l.start, 0.01))), 0);
+  const first3 = speech.reduce((k, l) => (l.start >= 3 ? k : k + l.words * Math.min(1, (3 - l.start) / Math.max(l.end - l.start, 0.01))), 0);
   return {
     multiple: mult(v), views, age_days: age, views_per_day: views != null && age ? Math.round(views / age) : null,
     followers: n(v.followers), views_per_follower: views != null && n(v.followers) > 0 ? +(views / v.followers).toFixed(2) : null,
     engagement_pct: counts.length && views ? +((100 * counts.reduce((a, b) => a + b, 0)) / views).toFixed(2) : null, engagement_counts: counts.length,
     like_pct: rate(s.likes, 2), comment_pct: rate(s.comments, 3), share_pct: rate(s.shares, 3), save_pct: rate(s.saves, 3),
-    duration_s: n(v.duration), shots: n(v.shots?.count), avg_shot_s: n(v.shots?.avg_len_s), wpm: tx.length ? n(v.wpm) : null,
-    first_cut_s: n(v.shots?.cuts?.[0]), first_word_s: tx.length ? n(tx[0].start) : null, words_first_3s: tx.length ? Math.round(first3) : null,
+    duration_s: n(v.duration), shots: n(v.shots?.count), avg_shot_s: n(v.shots?.avg_len_s), wpm, words, speech_span,
+    first_cut_s: n(v.shots?.cuts?.[0]), first_word_s: speech.length ? Math.min(...speech.map((l) => l.start)) : null, words_first_3s: speech.length ? Math.round(first3) : null,
     hashtags: [...new Set(String(v.caption || '').match(/#[\p{L}\p{N}_]+/gu) || [])], sound: v.sound?.track ? [v.sound.track, v.sound.artist].filter(Boolean).join(' by ') : null,
   };
 }
@@ -271,8 +275,9 @@ ${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video 
 ${n(b.posts_per_week) != null ? `<p class="base">They post about ${b.posts_per_week === 1 ? 'once' : `${esc(b.posts_per_week)} times`} a week.</p>` : ''}${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}
 ${v.promo_signals?.length ? `<p class="flag">Caption has a link or disclosure tag (check before calling it paid): ${esc(v.promo_signals.join(', '))}</p>` : ''}</div>
 <div class="read">
-<p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : 'none'}</b></span>${x.first_word_s != null ? `<span>First word <b>${secs(x.first_word_s)}</b></span><span>Words in first 3 s <b>${x.words_first_3s}</b></span>` : '<span>No transcript</span>'}</p>
+<p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : 'none'}</b></span>${x.first_word_s != null ? `<span>First word <b>${secs(x.first_word_s)}</b></span><span>Words in first 3 s <b>${x.words_first_3s}</b></span>` : '<span>No timed speech</span>'}</p>
 ${v.transcript_note ? `<p class="note">${esc(v.transcript_note)}</p>` : ''}
+${x.wpm != null && v.transcript_source === 'platform captions' ? '<p class="note">Speech pace is estimated from caption cue timing.</p>' : ''}
 ${s.approximate_counts?.length ? `<p class="note">Rounded public counts for ${esc(s.approximate_counts.join(', '))}.</p>` : ''}
 ${s.unreadable_counts?.length ? `<p class="note">The public page returned an unfamiliar count format for ${esc(s.unreadable_counts.join(', '))}.</p>` : ''}
 ${h.text_on_screen ? `<p class="onscreen"><span class="k">On screen</span>${esc(h.text_on_screen)}</p>` : ''}
