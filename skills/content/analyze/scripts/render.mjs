@@ -119,7 +119,14 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
   return out.length ? out : checkAnalysisNumbers(an, vids, (v) => metrics(v, an.date), fx);
 }
 
-const vsNormal = (b) => (Number.isFinite(Number(b?.multiple)) && b?.multiple != null ? `Their usual is the middle of ${esc(b.posts)} other recent posts${b.from ? ` since ${day(b.from)}` : ''}` : `No usual to compare${b?.error ? `: ${esc(b.error)}` : ''}`);
+const vsNormal = (b) => {
+  const usual = b?.multiple != null
+    ? `Their usual is the middle of ${esc(b.posts)} other ${b.source === 'Instagram public Reels grid' ? 'reels from the public grid' : 'recent posts'}${b.from ? ` since ${day(b.from)}` : ''}.`
+    : `No usual to compare${b?.error ? `: ${esc(b.error)}` : ''}.`;
+  return usual + (b?.undated_posts && b.source === 'Instagram public Reels grid'
+    ? ` ${esc(b.undated_posts)} of these reels have no upload date, so their freshness is unknown.` : '');
+};
+
 
 // Shots with no frame on the sheet (the 48-frame cap spreads frames evenly, so short shots can be skipped).
 export const unframed = (v) => { const e = [0, ...v.shots.cuts, v.duration], t = v.frames.sheet.times;
@@ -260,12 +267,14 @@ function videoCard(v, a, dir, frame, board, asOf, pos) {
 <p class="verdict">${m != null ? `<b>${mx(v)}</b><span>their usual views (${num(b.median_views)})</span>` : '<b class="none">No usual to compare</b>'}</p></header>
 ${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, opening frames${hookTimes[0] != null ? ` at ${hookTimes.join(', ')} seconds` : ''}">${strip}</div>${cut.size ? `<figcaption class="note">Marked: first sampled frame after a cut.</figcaption>` : ''}</figure>` : ''}
 <div class="cols">
-<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v.baseline)}${mult(v) != null ? '.' : ''}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
+<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v.baseline)}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
 ${n(b.posts_per_week) != null ? `<p class="base">They post about ${b.posts_per_week === 1 ? 'once' : `${esc(b.posts_per_week)} times`} a week.</p>` : ''}${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}
 ${v.promo_signals?.length ? `<p class="flag">Caption has a link or disclosure tag (check before calling it paid): ${esc(v.promo_signals.join(', '))}</p>` : ''}</div>
 <div class="read">
 <p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : 'none'}</b></span>${x.first_word_s != null ? `<span>First word <b>${secs(x.first_word_s)}</b></span><span>Words in first 3 s <b>${x.words_first_3s}</b></span>` : '<span>No transcript</span>'}</p>
 ${v.transcript_note ? `<p class="note">${esc(v.transcript_note)}</p>` : ''}
+${s.approximate_counts?.length ? `<p class="note">Rounded public counts for ${esc(s.approximate_counts.join(', '))}.</p>` : ''}
+${s.unreadable_counts?.length ? `<p class="note">The public page returned an unfamiliar count format for ${esc(s.unreadable_counts.join(', '))}.</p>` : ''}
 ${h.text_on_screen ? `<p class="onscreen"><span class="k">On screen</span>${esc(h.text_on_screen)}</p>` : ''}
 ${a.steal?.length && board ? `<section class="steal"><h3>What to take</h3>${list(a.steal, 'ol')}</section>` : ''}
 ${rows ? `<h3>The opening</h3><dl class="hookrows">${rows}</dl>` : ''}
@@ -293,7 +302,7 @@ export function scale(ms) {
 function board(vids, an, hooks, label, asOf) {
   const facts = (v) => {
     const x = metrics(v, asOf);
-    return [x.views != null && num(x.views) + ' views', ago(x.age_days), eng(x) && eng(x) + ' engagement', mmss(v.duration)].filter(Boolean).join(' · ');
+    return [x.views != null && (v.stats?.approximate_counts?.includes('views') ? '~' : '') + num(x.views) + ' views', ago(x.age_days), eng(x) && eng(x) + ' engagement', mmss(v.duration)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
   if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">None of these videos has a usual to compare with, so they are not ranked.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}${HOWTO}</section>`;
@@ -485,13 +494,13 @@ export function load(dir) {
 }
 
 const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'views', 'age_days', 'views_per_day', 'followers', 'views_per_follower', 'engagement_pct', 'engagement_counts', 'like_pct', 'comment_pct', 'share_pct', 'save_pct',
-  'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'first_word_s', 'words_first_3s', 'wpm', 'sound', 'hashtags', 'opening_line', 'opening_source'];
+  'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'first_word_s', 'words_first_3s', 'wpm', 'sound', 'hashtags', 'opening_line', 'opening_source', 'approximate_counts', 'unreadable_counts'];
 // Text from the platform could start with = + - @ and run as a spreadsheet formula; a leading ' keeps it text.
 const cell = (x) => { let t = x == null ? '' : String(x); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 export function csv(dir, { an, vids } = load(dir)) {
   const { vids: sorted, ranks } = rankedVideos(vids);
   const rows = sorted.map((v) => { const x = metrics(v, an.date), h = an.videos[v.id]?.hook || {};
-    return { ...x, id: v.id, rank: ranks.get(v.id) ?? '', creator: v.uploader, creator_handle: v.creator_handle, url: v.url, upload_date: uploadDate(v.upload_date), hashtags: x.hashtags.join(' '), opening_line: h.spoken || h.text_on_screen || h.visual || '', opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' }; });
+    return { ...x, id: v.id, rank: ranks.get(v.id) ?? '', creator: v.uploader, creator_handle: v.creator_handle, url: v.url, upload_date: uploadDate(v.upload_date), approximate_counts: v.stats?.approximate_counts?.join(' '), unreadable_counts: v.stats?.unreadable_counts?.join(' '), hashtags: x.hashtags.join(' '), opening_line: h.spoken || h.text_on_screen || h.visual || '', opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' }; });
   return '\uFEFF' + [CSV_COLS.join(','), ...rows.map((r) => CSV_COLS.map((k) => cell(r[k])).join(','))].join('\n') + '\n';
 }
 

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, creatorHandle, channelCreator, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
@@ -491,9 +491,9 @@ const { reels: igReels, creator_handle: igHandle } = parseInstagramReels(grid([
 ], [{ pk: '123', username: 'different' }, { pk: '321', username: 'verified.name' }]));
 assert.equal(igHandle, 'verified.name', 'the grid owner is matched against profile metadata by account ID');
 assert.deepEqual(igReels.map((p) => [p.id, p.view_count, p.like_count, p.comment_count, p.pinned]), [
-  ['newest', 1200, 25, 0, true], ['older', 300, 25, 0, false], ['hidden', null, null, 0, false],
+  ['older', 300, 25, 0, false], ['hidden', null, null, 0, false], ['newest', 1200, 25, 0, true],
 ], 'Instagram public grid counts retain order, zeros, missing fields and pin status');
-assert.equal(igReels[0].url, 'https://www.instagram.com/reel/newest/');
+assert.equal(igReels.at(-1).url, 'https://www.instagram.com/reel/newest/');
 assert.deepEqual(parseInstagramReels('<title>Log in</title>'), { reels: [], creator_handle: null });
 assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', username: 'different' }])).creator_handle, null);
 {
@@ -504,7 +504,7 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
     { ...reelNode('fresh', 10000), taken_at: now - 60 },
   ]));
   const first = instagramComparison({ id: 'top' }, reels, now);
-  assert.deepEqual([first.views, first.baseline.posts, first.baseline.median_views, first.baseline.multiple, first.baseline.undated_posts], [900, 6, 350, 2.57, 6], 'Instagram comparison uses the public grid, excluding target, pinned and known fresh reels');
+  assert.deepEqual([first.views, first.baseline.posts, first.baseline.median_views, first.baseline.multiple, first.baseline.undated_posts], [900, 6, 350, 900 / 350, 6], 'Instagram comparison uses the public grid, excluding target, pinned and known fresh reels');
   const missing = instagramComparison({ id: 'off-grid' }, reels, now);
   assert.equal(missing.views, null);
   assert.equal(missing.baseline.multiple, null);
@@ -521,7 +521,7 @@ assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', usern
   assert.match(report, /class="date">@actual · /, 'the card credits the verified handle');
   assert.doesNotMatch(report, /@Display Name/);
   const [header, top] = csv(dir, loaded).split('\n').map(l => l.split(','));
-  assert.deepEqual(['views', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', '2.57', 'Display Name', 'actual']);
+  assert.deepEqual(['views', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', String(900 / 350), 'Display Name', 'actual']);
   const post = (urls, metadata = { taken_at: 1795352274 }) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
     code: 'top', if_not_gated_logged_out: { product_type: 'clips', user: { username: 'actual', full_name: 'Display Name' },
       ...metadata, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
@@ -655,6 +655,140 @@ regression('L3 an unranked board keeps raw views', () => {
   const report = render(dir, { dir, vids, an: { videos: { 1: GOOD, 2: GOOD } } });
   const board = report.match(/class="board flat"[\s\S]*?<\/section>/)[0];
   assert.match(board, /1\.0K views[\s\S]*2\.2K views/);
+});
+
+const relay = (key, records) => ' <script type="application/json">' +
+  JSON.stringify(records.map((record) => ({ [key]: record }))) + '</script>';
+const gridOwner = (username, pk, nodes) => ({
+  username, pk, polaris_clips_connection: { edges: nodes.map((node) => ({ node })) },
+});
+const publicGrid = (...profiles) => relay('xig_user_by_username', profiles);
+const publicReel = (id, metadata = {}) => relay('xig_polaris_media', [{
+  code: id,
+  if_not_gated_logged_out: { product_type: 'clips', user: { username: 'alice', full_name: 'Alice Example' },
+    video_versions: [{ url: 'https://video.cdninstagram.com/' + id + '.mp4' }], ...metadata },
+}]);
+const withPreload = (source) => {
+  const file = path.join(fs.mkdtempSync(path.join(dir, '.preload-')), 'fixture.mjs');
+  fs.writeFileSync(file, source);
+  return { env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(file).href } };
+};
+const igUrl = 'https://www.instagram.com/alice';
+function instagramFixture(pages, media) {
+  return withPreload(`
+    import https from 'node:https';
+    import timers from 'node:timers/promises';
+    import { readFileSync } from 'node:fs';
+    import { Readable } from 'node:stream';
+    import { EventEmitter } from 'node:events';
+    import { syncBuiltinESMExports } from 'node:module';
+    const pages = ${JSON.stringify(pages)};
+    https.get = (request, options, callback) => {
+      if (Object.keys(options.headers).some((header) => /^(cookie|authorization)$/i.test(header))) throw new Error('private header');
+      const target = new URL(request);
+      const response = new Readable({ read() {
+        this.push(target.hostname === 'video.cdninstagram.com' ? readFileSync(${JSON.stringify(media ?? '')}) : html);
+        this.push(null);
+      } });
+      const [status, html] = pages[target.pathname]?.shift() ?? [target.hostname === 'video.cdninstagram.com' ? 200 : 404, ''];
+      response.statusCode = status;
+      queueMicrotask(() => callback(response));
+      const req = new EventEmitter();
+      req.setTimeout = () => {};
+      return req;
+    };
+    timers.setTimeout = async () => {};
+    syncBuiltinESMExports();
+  `);
+}
+const gridPath = '/alice/reels/';
+const fixtureScout = (html) => cli('./scout.mjs', [igUrl], instagramFixture({ [gridPath]: [[200, html]] }));
+const mediaTools = ['ffmpeg', 'ffprobe'].every((command) => spawnSync(command, ['-version']).status === 0);
+
+regression('M1 requested Instagram owner controls the grid', () => {
+  const alice = gridOwner('alice', '1', [reelNode('target', 1000)]);
+  const bob = gridOwner('bob', '2', Array.from({ length: 5 }, (_, i) => reelNode('bob' + i, 100)));
+  const out = fixtureScout(publicGrid(alice, bob));
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /"posts":1/);
+  assert.doesNotMatch(out.stdout, /\/reel\/bob/);
+  assert.equal(fixtureScout(publicGrid(alice, { ...bob, username: 'alice' })).status, 1, 'two account IDs claiming the requested name are ambiguous');
+});
+
+regression('M4 observed zeros and tiny multiples retain their meaning', () => {
+  const peers = Array.from({ length: 5 }, (_, i) => old(i, 100000));
+  assert.equal(baselineStats(peers, 'target', now, 0).multiple, 0);
+  assert.equal(fx(baselineStats(peers, 'target', now, 1).multiple), '<0.01×');
+  const zeroPeers = peers.map((peer, i) => ({ ...peer, view_count: i < 3 ? 0 : 100 }));
+  const { baseline } = instagramComparison({ id: 'target', view_count: 1000 }, zeroPeers, now);
+  assert.equal(baseline.posts, 5);
+  assert.equal(baseline.median_views, 0);
+  assert.equal(baseline.multiple, null);
+  assert.deepEqual(baseline.outliers, []);
+});
+
+regression('M5 Instagram dates and pins qualify recency', () => {
+  const pinned = { ...reelNode('oldpin', 100), taken_at: 100, clips_tab_pinned_user_ids: ['1'] };
+  const newer = { ...reelNode('newer', 200), taken_at: 200 };
+  const out = fixtureScout(publicGrid(gridOwner('alice', '1', [pinned, newer])));
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.indexOf('/newer/') < out.stdout.indexOf('/oldpin/'), out.stdout);
+  assert.match(out.stdout, /"order":"upload date"/);
+  const reels = Array.from({ length: 11 }, (_, i) => ({ id: 'p' + i, view_count: 100 }));
+  const { baseline } = instagramComparison({ id: '1', view_count: 1000 }, reels, now);
+  const report = render(dir, { dir, vids: [{ ...vid, baseline }], an: { videos: { 1: GOOD } } });
+  assert.match(report, /11 of these reels have no upload date, so their freshness is unknown/);
+  assert.doesNotMatch(report, /11 other recent posts/);
+});
+
+regression('M6 Instagram reconciles shortcode counts and hidden values', () => {
+  const page = parseInstagramReel(publicReel('target', { play_count: 7034 }), 'target').info;
+  assert.equal(page.view_count, 7034);
+  const grid = [{ id: 'target', view_count: 9000, like_count: 12, comment_count: 3 }];
+  const { views, likes, comments } = instagramComparison(page, grid, now);
+  assert.deepEqual([views, likes, comments], [9000, 12, 3]);
+  const hidden = parseInstagramReel(publicReel('target', { like_and_view_counts_disabled: true, play_count: 7034, like_count: 12 }), 'target').info;
+  assert.deepEqual([instagramComparison(hidden, grid, now).views, instagramComparison(hidden, grid, now).likes], [null, null]);
+  assert.equal(parseInstagramReel(publicReel('target', { view_count: 42, play_count: 7034 }), 'target').info.view_count, 42);
+});
+
+regression('M12 Instagram display name and verified handle have distinct fields', () => {
+  const { info } = parseInstagramReel(publicReel('target'), 'target');
+  assert.equal(info.uploader, 'Alice Example');
+  assert.equal(creatorHandle(info), 'alice');
+  assert.equal(info.uploader_url, 'https://www.instagram.com/alice/');
+});
+
+regression('L1 an empty public grid is a successful listing', () => {
+  const empty = fixtureScout(publicGrid(gridOwner('alice', '1', [])));
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.match(empty.stdout, /"posts":0/);
+  const unavailable = fixtureScout('<title>Log in</title>');
+  assert.equal(unavailable.status, 1);
+  assert.match(unavailable.stderr, /unavailable/);
+});
+
+regression('L2 Instagram parses whole and approximate public counts', () => {
+  const values = ['1234', '1.2M', '12,3 k', 0, 'mystery'];
+  const out = fixtureScout(publicGrid(gridOwner('alice', '1', values.map((value, i) => reelNode('p' + i, value)))));
+  assert.equal(out.status, 0, out.stderr);
+  assert.deepEqual(out.stdout.split('\n').slice(1, 6).map((row) => row.split('\t')[1]), ['1234', '~1200000', '~12300', '0', '?']);
+});
+
+regression('L5 transient Instagram grid failures retry across reels', () => {
+  if (!mediaTools) { console.log('L5 media integration UNTESTED (ffmpeg or ffprobe unavailable)'); return; }
+  const media = path.join(dir, 'grid-test.mp4');
+  run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=64x96:r=10:d=1', '-c:v', 'libx264', media]);
+  const reels = ['a', 'b', 'c'];
+  const page = publicGrid(gridOwner('alice', '1', Array.from({ length: 5 }, (_, i) => reelNode('peer' + i, 100))));
+  const pages = Object.fromEntries(reels.map((id) => ['/reel/' + id + '/', [[200, publicReel(id, { view_count: 500 })]]]));
+  pages[gridPath] = [[503, 'unavailable'], [200, page]];
+  const output = path.join(dir, 'grid-retry');
+  const result = cli('./fetch.mjs', [output, ...reels.map((id) => 'https://www.instagram.com/reel/' + id + '/')], instagramFixture(pages, media));
+  assert.equal(result.status, 0, result.stderr);
+  const baselines = reels.map((id) => JSON.parse(fs.readFileSync(path.join(output, id, 'video.json'))).baseline);
+  assert.match(baselines[0].error, /503/);
+  assert.deepEqual(baselines.slice(1).map((b) => b.multiple), [5, 5]);
 });
 
 let failedRegressions = 0;

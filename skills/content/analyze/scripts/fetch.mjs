@@ -143,26 +143,28 @@ function frames(mp4, cuts, dur, dir) {
   return { hook, sheet: { cols, times } };
 }
 
-// The creator's normal: median views of their other recent posts. Zeros are missing data (TikTok's list
-// sometimes returns 0 for a real video) and posts under 3 days old are still collecting views.
-export function baselineStats(entries, targetId, nowSec, views) {
-  // YouTube Shorts list entries have no timestamp: keep them, the under-3-days filter just can't apply.
-  const ok = entries.filter((e) => String(e.id) !== String(targetId) && e.view_count > 0 && !(e.timestamp && nowSec - e.timestamp < 3 * 86400));
+// TikTok uses zero as a missing-count sentinel on its flat list. Instagram reports actual zero plays.
+const eligiblePeer = (entry, targetId, nowSec, observedZeros) => String(entry.id) !== String(targetId)
+  && Number.isFinite(entry.view_count) && entry.view_count >= (observedZeros ? 0 : 1)
+  && !(entry.timestamp && nowSec - entry.timestamp < 3 * 86400);
+
+export function baselineStats(entries, targetId, nowSec, views, { observedZeros = false } = {}) {
+  const ok = entries.filter((e) => eligiblePeer(e, targetId, nowSec, observedZeros));
   if (ok.length < 5) return null;
   const med = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   const mv = med(ok.map((e) => e.view_count));
   // A rate needs at least 5 posts that report the count; missing counts stay missing, not 0%.
-  const rate = (k, dp) => { const xs = ok.filter((e) => typeof e[k] === 'number'); return xs.length >= 5 ? +med(xs.map((e) => (100 * e[k]) / e.view_count)).toFixed(dp) : null; };
+  const rate = (k, dp) => { const xs = ok.filter((e) => e.view_count > 0 && typeof e[k] === 'number' && !e.approximate_counts?.includes(k)); return xs.length >= 5 ? +med(xs.map((e) => (100 * e[k]) / e.view_count)).toFixed(dp) : null; };
   const dated = ok.filter((e) => e.timestamp), durs = ok.filter((e) => e.duration > 0).map((e) => e.duration);
   const times = entries.map((e) => e.timestamp).filter(Number.isFinite), span = (Math.max(...times) - Math.min(...times)) / (7 * 86400);
   const url = (e) => [e.webpage_url, e.url].find((u) => /^https:\/\//.test(String(u))) ?? null;
   return { posts: ok.length, median_views: mv, median_like_pct: rate('like_count', 2),
-    multiple: views ? +(views / mv).toFixed(2) : null, from: dated.length ? new Date(Math.min(...dated.map((e) => e.timestamp)) * 1000).toISOString().slice(0, 10) : null,
+    multiple: Number.isFinite(views) && views >= 0 && mv > 0 ? views / mv : null, from: dated.length ? new Date(Math.min(...dated.map((e) => e.timestamp)) * 1000).toISOString().slice(0, 10) : null,
     median_comment_pct: rate('comment_count', 3), median_share_pct: rate('repost_count', 3), median_save_pct: rate('save_count', 3),
     median_duration_s: durs.length >= 5 ? med(durs) : null,
     posts_per_week: times.length >= 5 && span > 0 ? +((times.length - 1) / span).toFixed(1) : null,
     // The creator's other recent hits (2x their median or more): a free outlier list for ideas.
-    outliers: ok.filter((e) => e.view_count >= 2 * mv).sort((a, b) => b.view_count - a.view_count).slice(0, 5)
+    outliers: ok.filter((e) => mv > 0 && e.view_count >= 2 * mv).sort((a, b) => b.view_count - a.view_count).slice(0, 5)
       .map((e) => ({ id: String(e.id), title: String(e.title || e.description || '').slice(0, 160), url: url(e), views: e.view_count, multiple: +(e.view_count / mv).toFixed(2),
         date: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 10) : null })) };
 }
@@ -251,32 +253,54 @@ function baseline(info, duration) {
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
 }
 
+function instagramCounts(info, grid) {
+  const hidden = info.hidden_counts || grid?.hidden_counts;
+  const approximate_counts = [], unreadable_counts = [];
+  const result = {};
+  for (const [name, field] of [['views', 'view_count'], ['likes', 'like_count'], ['comments', 'comment_count']]) {
+    if (hidden && name !== 'comments') { result[name] = null; continue; }
+    const candidates = (name === 'views' ? [grid, info] : [info, grid]).filter(Boolean);
+    const found = candidates.find((x) => x[field] != null && !x.approximate_counts?.includes(field))
+      ?? candidates.find((x) => x[field] != null);
+    result[name] = found?.[field] ?? null;
+    if (found?.approximate_counts?.includes(field)) approximate_counts.push(name);
+    if (!found && candidates.some((x) => x.unreadable_counts?.includes(field))) unreadable_counts.push(name);
+    if (name === 'views' && found) result.views_source = found === grid ? 'Instagram public Reels grid' : info.views_source;
+  }
+  return { ...result, ...(approximate_counts.length ? { approximate_counts } : {}), ...(unreadable_counts.length ? { unreadable_counts } : {}) };
+}
+
 export function instagramComparison(info, reels, nowSec) {
-  const gridViews = reels.find((r) => r.id === info.id)?.view_count;
-  const views = gridViews ?? info.view_count ?? null;
-  const peers = reels.filter((r) => !r.pinned);
-  const usual = baselineStats(peers, info.id, nowSec, views);
+  const counts = instagramCounts(info, reels.find((r) => r.id === info.id));
+  const peers = reels.filter((r) => !r.pinned && !r.approximate_counts?.includes('view_count'));
+  const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
+  const usual = baselineStats(peers, info.id, nowSec, exactViews, { observedZeros: true });
   return {
-    views, ...(gridViews != null ? { views_source: 'Instagram public Reels grid' } : {}),
-    baseline: usual ? {
+    ...counts, baseline: usual ? {
       ...usual, source: 'Instagram public Reels grid',
-      undated_posts: peers.filter((r) => r.id !== info.id && r.view_count > 0 && !r.timestamp).length,
-      ...(views == null ? { error: 'reel view count unavailable on the public grid' } : {}),
+      undated_posts: peers.filter((r) => eligiblePeer(r, info.id, nowSec, true) && !r.timestamp).length,
+      ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
+        : exactViews == null ? { error: 'exact reel view count unavailable from public sources' } : {}),
     } : { error: 'fewer than 5 usable peers on the public Reels grid' },
   };
 }
 
 async function viewComparison(info, grids, duration) {
-  if (info.extractor_key !== 'Instagram') return { views: info.view_count, baseline: baseline(info, duration) };
-  // yt-dlp maps the creator's username to channel; uploader can be a display name.
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, likes: info.like_count, comments: info.comment_count, baseline: baseline(info, duration) };
   const list = instagramReelsUrl(info.channel);
+  let lookup = grids.get(list);
   try {
     if (!list) throw new Error('creator handle unavailable');
-    if (!grids.has(list)) grids.set(list, instagramReels(list));
-    const { reels } = await grids.get(list);
+    if (!lookup || lookup.retry) {
+      lookup = { promise: instagramReels(list), attempts: (lookup?.attempts ?? 0) + 1 };
+      grids.set(list, lookup);
+    }
+    const { reels } = await lookup.promise;
     return instagramComparison(info, reels, Date.now() / 1000);
   } catch (e) {
-    return { views: info.view_count ?? null, baseline: { error: `Instagram comparison unavailable: ${e.message}` } };
+    // The public request pacing still applies. Retry once on the next reel, then report the failure.
+    if (lookup && lookup.attempts < 2 && (e.status >= 500 || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(e.code))) lookup.retry = true;
+    return { ...instagramCounts(info), baseline: { error: `Instagram comparison unavailable: ${e.message}` } };
   }
 }
 
@@ -378,16 +402,16 @@ async function build(url, dir, { keep, transcribe }, grids) {
   const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
   const cuts = shotCuts(mp4);
   const fr = frames(mp4, cuts, dur, dir);
-  const { views, views_source, baseline: usual } = await viewComparison(info, grids, dur);
+  const { views, likes, comments, baseline: usual, ...countEvidence } = await viewComparison(info, grids, dur);
   const v = views || 0;
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
     upload_date: info.upload_date, duration: dur, caption: info.description || info.title,
-    stats: { views, views_source, likes: info.like_count, comments: info.comment_count, shares: info.repost_count, saves: info.save_count ?? null },
+    stats: { views, likes, comments, ...countEvidence, shares: info.repost_count, saves: info.save_count ?? null },
     // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
-    rates: v ? { like_pct: pctOf(info.like_count, v, 2), comment_pct: pctOf(info.comment_count, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
+    rates: v ? { like_pct: pctOf(likes, v, 2), comment_pct: pctOf(comments, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
     followers: info.channel_follower_count ?? null, fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),

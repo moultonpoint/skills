@@ -45,10 +45,13 @@ if (isMain()) {
   } catch (e) { console.error(e.message); process.exit(2); }
   try {
     if (platform(list) === 'instagram.com') {
-      const { reels, creator_handle } = await instagramReels(list);
-      console.log('url\tviews\tlikes\tcomments\tpinned');
-      for (const p of reels) console.log([p.url, p.view_count ?? '', p.like_count ?? '', p.comment_count ?? '', p.pinned ? 'yes' : ''].join('\t'));
-      console.log(JSON.stringify({ creator_handle, posts: reels.length }));
+      const { reels, creator_handle, order } = await instagramReels(list);
+      const count = (reel, field) => reel[field] == null ? (reel.unreadable_counts?.includes(field) ? '?' : '')
+        : (reel.approximate_counts?.includes(field) ? '~' : '') + reel[field];
+      console.log('url\tviews\tlikes\tcomments\tupload_date\tpinned');
+      for (const p of reels) console.log([p.url, ...['view_count', 'like_count', 'comment_count'].map((field) => count(p, field)),
+        p.timestamp == null ? '' : new Date(p.timestamp * 1000).toISOString().slice(0, 10), p.pinned ? 'yes' : ''].join('\t'));
+      console.log(JSON.stringify({ creator_handle, posts: reels.length, order }));
     } else {
       const { entries, creator_handle } = channelListing(list);
       const r = rank(entries, Date.now() / 1000);
