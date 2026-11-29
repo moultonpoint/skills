@@ -611,7 +611,10 @@ regression('H1 cookie-free fetch and scout', async () => {
 regression('H5 installed instructions match the supported routes', () => {
   const skill = fs.readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
   const routing = skill.split('\n').find((line) => line.startsWith('0. '));
-  assert.match(routing, /Instagram profile/);
+  const metadata = fs.readFileSync(new URL('../agents/openai.yaml', import.meta.url), 'utf8');
+  assert.match(routing, /Profile link\? Scout first/);
+  assert.match(skill, /For an Instagram profile, run the same scout command/);
+  assert.doesNotMatch(metadata, /unsupported|cookies-from-browser|signed-in browser/i);
   assert.doesNotMatch(skill, /profiles aren't supported|has no baseline|doesn't check numbers|cookies-from-browser|signed-in browser/);
   assert.match(skill, /Instagram public Reels grid/);
   assert.match(skill, /unsupported numbers in prose/);
