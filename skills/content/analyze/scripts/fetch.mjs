@@ -188,14 +188,38 @@ export function channelUrl(info) {
     : info.extractor_key === 'Youtube' && info.channel_url ? `${info.channel_url}/shorts` : null;
 }
 
-export function channelEntries(list, cookies) {
-  let best = [];
+export function creatorHandle(info) {
+  switch (info.extractor_key || info.ie_key) {
+    case 'Instagram':
+      return instagramReelsUrl(info.channel) ? info.channel : null;
+    case 'TikTok':
+      // This extractor's uploader is the author username. Its uploader_id is numeric.
+      return typeof info.uploader === 'string' && /^[\w.]{1,24}$/.test(info.uploader) ? info.uploader : null;
+    case 'Youtube':
+    case 'YoutubeTab':
+      return typeof info.uploader_id === 'string' && /^@[\p{L}\p{N}\p{M}_.·-]+$/u.test(info.uploader_id)
+        ? info.uploader_id.slice(1) : null;
+    default:
+      return null;
+  }
+}
+
+export function channelCreator(info) {
+  if (info.extractor_key !== 'TikTokUser') return creatorHandle(info);
+  // The playlist title can echo the input URL. Match author metadata to the playlist's account ID.
+  const handles = new Set(info.entries?.filter((entry) => entry?.channel_id && entry.channel_id === info.id).map(creatorHandle).filter(Boolean));
+  return handles.size === 1 ? [...handles][0] : null;
+}
+
+export function channelListing(list, cookies) {
+  let best = { entries: [], creator_handle: null };
   for (let i = 0; i < 2; i++) { // TikTok's list intermittently zeroes many counts; retry once and keep the fuller answer
     try {
-      const e = JSON.parse(run('yt-dlp', downloaderArgs(['--flat-playlist', '--playlist-items', '1:30', '-J'], list, cookies))).entries || [];
+      const listing = JSON.parse(run('yt-dlp', downloaderArgs(['--flat-playlist', '--playlist-items', '1:30', '-J'], list, cookies)));
+      const entries = listing.entries || [];
       const good = (xs) => xs.filter((x) => x.view_count > 0).length;
-      if (good(e) > good(best)) best = e;
-      if (best.length && good(best) >= 0.8 * best.length) break;
+      if (good(entries) > good(best.entries)) best = { entries, creator_handle: channelCreator(listing) };
+      if (best.entries.length && good(best.entries) >= 0.8 * best.entries.length) break;
     } catch { /* retry */ }
   }
   return best;
@@ -214,7 +238,7 @@ function baseline(info, cookies, url, duration) {
   if (youtube && duration > YOUTUBE_SHORT_MAX_SECONDS) return { error: 'YouTube video exceeds Shorts length' };
   const list = channelUrl(info);
   if (!list) return { error: `no channel list for ${info.extractor_key}` };
-  const best = channelEntries(list, cookies);
+  const { entries: best } = channelListing(list, cookies);
   if (!best.length) return { error: 'channel list fetch failed' };
   if (youtube && !isYoutubeShort(info, url, best, duration)) return { error: 'not confirmed as a YouTube Short' };
   return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
@@ -242,7 +266,8 @@ async function viewComparison(info, cookies, grids, url, duration) {
   try {
     if (!list) throw new Error('creator handle unavailable');
     if (!grids.has(list)) grids.set(list, instagramReels(list));
-    return instagramComparison(info, await grids.get(list), Date.now() / 1000);
+    const { reels } = await grids.get(list);
+    return instagramComparison(info, reels, Date.now() / 1000);
   } catch (e) {
     return { views: info.view_count ?? null, baseline: { error: `Instagram comparison unavailable: ${e.message}` } };
   }
@@ -343,6 +368,7 @@ async function build(url, dir, { keep, cookies, transcribe }, grids) {
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
+    creator_handle: creatorHandle(info),
     upload_date: info.upload_date, duration: dur, caption: info.description || info.title,
     stats: { views, views_source, likes: info.like_count, comments: info.comment_count, shares: info.repost_count, saves: info.save_count ?? null },
     // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.

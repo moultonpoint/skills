@@ -27,9 +27,13 @@ function* relayData(html, key) {
 
 export function parseInstagramReels(html) {
   const reels = new Map();
-  for (const user of relayData(html, 'xig_user_by_username')) {
+  const users = [...relayData(html, 'xig_user_by_username')].filter(Boolean);
+  let creator_handle = null;
+  for (const user of users) {
     const edges = user?.polaris_clips_connection?.edges;
     if (!Array.isArray(edges)) continue;
+    const owner = users.find((profile) => (profile === user || (user.pk != null && profile.pk === user.pk)) && instagramReelsUrl(profile.username));
+    creator_handle ??= owner?.username ?? null;
     for (const { node } of edges.filter(Boolean)) {
       const id = node?.code;
       if (node?.product_type !== 'clips' || typeof id !== 'string' || !/^[\w-]+$/.test(id) || reels.has(id)) continue;
@@ -43,7 +47,7 @@ export function parseInstagramReels(html) {
       });
     }
   }
-  return [...reels.values()];
+  return { reels: [...reels.values()], creator_handle };
 }
 
 const navigation = {
@@ -81,9 +85,9 @@ async function publicPage(url) {
 }
 
 export async function instagramReels(list) {
-  const reels = parseInstagramReels(await publicPage(list));
-  if (!reels.length) throw new Error('Instagram public Reels page exposed no reels');
-  return reels;
+  const listing = parseInstagramReels(await publicPage(list));
+  if (!listing.reels.length) throw new Error('Instagram public Reels page exposed no reels');
+  return listing;
 }
 
 function instagramCdn(url) {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
+import { parseVtt, wordsToLines, speechMetrics, sheetTimes, nearestOpeningFrames, baselineStats, instagramComparison, creatorHandle, channelCreator, promoSignals, parseArgs, downloaderArgs, downloadWithCaptions, isYoutubeShort, commitVideo, readTranscript, run, batchStatus } from './fetch.mjs';
 import { render, esc, check, unframed, metrics, csv, prose, figures, cheatsheet, scale, shake, fx, cut } from './render.mjs';
 import { profileList, rank } from './scout.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
@@ -164,7 +164,7 @@ assert.ok(html.includes('1.0K') && html.includes('tp') && !html.includes('Across
 // two videos: overview board (one with a baseline, one without), patterns linking to rank anchors (#v1), comparison table
 const two = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-two-'));
 for (const [id, base] of [['1', { multiple: 7.62, median_views: 144400, posts: 29 }], ['2', { error: 'test' }]]) {
-  fs.mkdirSync(path.join(two, id)); fs.writeFileSync(path.join(two, id, 'video.json'), JSON.stringify({ ...vid, id, uploader: 'u' + id, baseline: base, stats: { ...vid.stats, saves: 7 } }));
+  fs.mkdirSync(path.join(two, id)); fs.writeFileSync(path.join(two, id, 'video.json'), JSON.stringify({ ...vid, id, uploader: 'Creator ' + id, creator_handle: 'u' + id, baseline: base, stats: { ...vid.stats, saves: 7 } }));
 }
 fs.writeFileSync(path.join(two, 'analysis.json'), JSON.stringify({ title: 'T2', videos: { 1: GOOD, 2: GOOD }, batch: { summary: 's', patterns: [{ title: 'Shared pattern', detail: 'd', videos: ['1', '2'] }], for_you: ['do x'] } }));
 const h2 = render(two);
@@ -449,6 +449,8 @@ assert.deepEqual([metrics({ ...vid, transcript: [], stats: {} }).engagement_pct,
   fs.writeFileSync(path.join(cd, 'analysis.json'), JSON.stringify({ videos: { 1: GOOD }, tldr: ['one'] }));
   const sheet = csv(cd);
   assert.ok(sheet.startsWith('\uFEFFid,rank,creator,') && sheet.includes('engagement_pct,engagement_counts,') && sheet.includes(`"'=HYPERLINK(""x"")"`) && !/,=/.test(sheet), 'csv escaped');
+  assert.match(sheet, /"'=HYPERLINK\(""x""\)",,https:/, 'older runs have a blank verified handle');
+  assert.doesNotMatch(render(cd), /@=HYPERLINK/, 'a display name does not become a handle');
   assert.ok(render(cd).includes('<ul class="tldr"><li>one</li>'), 'tldr in header');
   assert.match(check({ videos: { 1: GOOD }, tldr: 'x' }, [vid]).join(), /tldr/);
   // a silent video whose opening is only visual still reaches the sheet and the spreadsheet
@@ -472,24 +474,27 @@ assert.equal(profileList('https://www.youtube.com/@moultonpoint/videos'), 'https
 assert.equal(profileList('https://www.instagram.com/NetworkChuck?hl=en'), 'https://www.instagram.com/networkchuck/reels/');
 assert.equal(profileList('https://www.instagram.com/networkchuck/reels/'), 'https://www.instagram.com/networkchuck/reels/');
 for (const bad of ['https://www.tiktok.com/@u/video/1', 'https://www.youtube.com/watch?v=x', 'https://www.instagram.com/reel/ABC/', 'https://www.instagram.com/explore/']) assert.throws(() => profileList(bad), /profile/);
-const grid = (nodes) => `<script type="application/json" data-sjs>${JSON.stringify({ require: [
+const grid = (nodes, profiles = []) => `<script type="application/json" data-sjs>${JSON.stringify({ require: [
   ['RelayPrefetchedStreamCache', 'next', [], ['profile', { __bbox: { result: { data: {
-    xig_user_by_username: { polaris_clips_connection: { edges: nodes.map((node) => ({ node })) } },
+    xig_user_by_username: { pk: '321', polaris_clips_connection: { edges: nodes.map((node) => ({ node })) } },
   } } } }]],
+  ...profiles.map((xig_user_by_username) => ({ data: { xig_user_by_username } })),
 ] })}</script>`;
 const reelNode = (code, play_count) => ({ product_type: 'clips', code, play_count, like_count: 25, comment_count: 0 });
-const igReels = parseInstagramReels(grid([
+const { reels: igReels, creator_handle: igHandle } = parseInstagramReels(grid([
   { ...reelNode('newest', 1200), clips_tab_pinned_user_ids: ['1'] }, reelNode('older', 300),
   { ...reelNode('hidden', 999), like_and_view_counts_disabled: true }, reelNode('older', 404),
   { code: 'photo', product_type: 'feed' },
-]));
+], [{ pk: '123', username: 'different' }, { pk: '321', username: 'verified.name' }]));
+assert.equal(igHandle, 'verified.name', 'the grid owner is matched against profile metadata by account ID');
 assert.deepEqual(igReels.map((p) => [p.id, p.view_count, p.like_count, p.comment_count, p.pinned]), [
   ['newest', 1200, 25, 0, true], ['older', 300, 25, 0, false], ['hidden', null, null, 0, false],
 ], 'Instagram public grid counts retain order, zeros, missing fields and pin status');
 assert.equal(igReels[0].url, 'https://www.instagram.com/reel/newest/');
-assert.deepEqual(parseInstagramReels('<title>Log in</title>'), []);
+assert.deepEqual(parseInstagramReels('<title>Log in</title>'), { reels: [], creator_handle: null });
+assert.equal(parseInstagramReels(grid([reelNode('one', 30)], [{ pk: '123', username: 'different' }])).creator_handle, null);
 {
-  const reels = parseInstagramReels(grid([
+  const { reels } = parseInstagramReels(grid([
     reelNode('top', 900), reelNode('second', 600),
     ...[100, 200, 300, 400, 500].map((v) => reelNode('peer-' + v, v)),
     { ...reelNode('pinned', 10000), clips_tab_pinned_user_ids: ['1'] },
@@ -504,14 +509,16 @@ assert.deepEqual(parseInstagramReels('<title>Log in</title>'), []);
   assert.equal(instagramComparison({ id: 'off-grid', view_count: 777 }, reels, now).views, 777);
   const vs = ['top', 'second'].map((id) => {
     const { views, views_source, baseline } = instagramComparison({ id }, reels, now);
-    return { ...vid, id, platform: 'Instagram', stats: { ...vid.stats, views, views_source }, baseline };
+    return { ...vid, id, platform: 'Instagram', uploader: 'Display Name', creator_handle: 'actual', stats: { ...vid.stats, views, views_source }, baseline };
   });
   const loaded = { dir, an: { videos: { top: GOOD, second: GOOD } }, vids: vs };
   const report = render(dir, loaded);
   assert.match(report, /class="board"[^]*?2\.6×[^]*?900 views[^]*?<\/section>/, 'Instagram views and multiple in the board');
   assert.match(report, /<dt>Views<\/dt><dd>900<\/dd>/, 'Instagram views on the video card');
+  assert.match(report, /class="date">@actual · /, 'the card credits the verified handle');
+  assert.doesNotMatch(report, /@Display Name/);
   const [header, top] = csv(dir, loaded).split('\n').map(l => l.split(','));
-  assert.deepEqual([top[header.indexOf('views')], top[header.indexOf('multiple')]], ['900', '2.57'], 'Instagram views and multiple in CSV');
+  assert.deepEqual(['views', 'multiple', 'creator', 'creator_handle'].map((key) => top[header.indexOf(key)]), ['900', '2.57', 'Display Name', 'actual']);
   const post = (urls) => `<script type="application/json">${JSON.stringify({ xig_polaris_media: {
     code: 'top', if_not_gated_logged_out: { product_type: 'clips', user: { username: 'actual', full_name: 'Display Name' },
       taken_at: 1795352274, like_count: 15, comment_count: 0, video_versions: urls.map((url) => ({ url })) },
@@ -519,8 +526,18 @@ assert.deepEqual(parseInstagramReels('<title>Log in</title>'), []);
   const cdn = 'https://instagram.example.fbcdn.net/v/reel.mp4';
   const data = parseInstagramReel(post(['https://other.example/download', cdn]), 'top');
   assert.deepEqual([data.info.channel, data.info.uploader, data.info.upload_date, data.info.comment_count, data.source], ['actual', 'Display Name', '20261122', 0, cdn], 'public Reel metadata supplies the creator handle and trusted media URL');
+  assert.equal(creatorHandle(data.info), 'actual');
+  assert.equal(creatorHandle({ extractor_key: 'Instagram', uploader: 'looks_like_a_handle' }), null);
   assert.throws(() => parseInstagramReel(post(['https://other.example/download']), 'top'), /no downloadable video/);
 }
+assert.equal(creatorHandle({ extractor_key: 'Youtube', uploader_id: '@Handleé', uploader: 'Display Name' }), 'Handleé');
+assert.equal(channelCreator({ extractor_key: 'YoutubeTab', webpage_url: 'https://www.youtube.com/@input/shorts', uploader: 'Title' }), null);
+assert.equal(creatorHandle({ extractor_key: 'TikTok', uploader_id: '1234', uploader: 'actual.name' }), 'actual.name');
+const ttList = { extractor_key: 'TikTokUser', title: 'input', id: 'account', entries: [
+  { ie_key: 'TikTok', channel_id: 'other', uploader: 'another' }, { ie_key: 'TikTok', channel_id: 'account', uploader: 'verified' },
+] };
+assert.equal(channelCreator(ttList), 'verified');
+assert.equal(channelCreator({ ...ttList, entries: ttList.entries.slice(0, 1) }), null);
 assert.equal(rank([1, 2, 3, 4, 5].map((i) => ({ view_count: i * 100, timestamp: 1 })), 1e9), null, 'five settled posts leave each only 4 peers, short of the 5 fetch needs');
 const ranked = rank([...[1, 2, 3, 4, 5, 6].map((i) => ({ view_count: i * 100, timestamp: 1, url: 'https://x/' + i, title: 'p' + i })), { view_count: 9000, timestamp: 1e9, url: 'javascript:x' }], 1e9 + 60);
 assert.deepEqual([ranked.median_views, ranked.posts[0].multiple, ranked.posts[0].fresh, ranked.posts[0].url, ranked.posts[1].multiple], [350, 25.71, true, null, 2]); // 600 against the other five (median 300), as fetch measures it

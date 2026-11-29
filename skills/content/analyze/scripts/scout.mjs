@@ -4,7 +4,7 @@
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { platform, channelEntries } from './fetch.mjs';
+import { platform, channelListing } from './fetch.mjs';
 import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 
 // A single video link belongs to fetch.mjs.
@@ -46,15 +46,16 @@ if (isMain()) {
   try {
     if (platform(list) === 'instagram.com') {
       if (browser) throw new Error('Instagram scout reads the public grid without browser cookies');
-      const reels = await instagramReels(list);
+      const { reels, creator_handle } = await instagramReels(list);
       console.log('url\tviews\tlikes\tcomments\tpinned');
       for (const p of reels) console.log([p.url, p.view_count ?? '', p.like_count ?? '', p.comment_count ?? '', p.pinned ? 'yes' : ''].join('\t'));
-      console.log(JSON.stringify({ posts: reels.length }));
+      console.log(JSON.stringify({ creator_handle, posts: reels.length }));
     } else {
-      const r = rank(channelEntries(list, browser), Date.now() / 1000);
+      const { entries, creator_handle } = channelListing(list, browser);
+      const r = rank(entries, Date.now() / 1000);
       if (!r) throw new Error('fewer than 6 settled posts with view counts; try again or check the link');
       for (const p of r.posts) console.log(`${p.multiple.toFixed(2).padStart(6)}x\t${p.views}\t${p.date ?? '?'}${p.fresh ? ' (new)' : ''}\t${p.url ?? ''}\t${p.title}`);
-      console.log(JSON.stringify({ median_views: r.median_views, outliers: r.posts.filter((p) => p.multiple >= 2 && !p.fresh).length, posts: r.posts.length }));
+      console.log(JSON.stringify({ creator_handle, median_views: r.median_views, outliers: r.posts.filter((p) => p.multiple >= 2 && !p.fresh).length, posts: r.posts.length }));
     }
   } catch (e) { console.error(e.message); process.exitCode = 1; }
 }
