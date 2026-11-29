@@ -15,48 +15,30 @@ const timestamp = (value) => Number.isSafeInteger(value) && value > 0 && value <
 const utcDate = (value) => value == null ? null : new Date(value * 1000).toISOString().slice(0, 10);
 
 function publicCount(value) {
-  if (value == null || whole(value) != null) return { value: value ?? null };
   if (typeof value === 'string') {
     const text = value.trim();
-    if (/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) {
-      const exact = whole(Number(text.replaceAll(',', '')));
-      if (exact != null) return { value: exact };
-    }
+    if (/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) return { value: whole(Number(text.replaceAll(',', ''))) };
     const scaled = /^(\d+(?:[.,]\d{1,2})?)\s*([KMB])$/i.exec(text);
     if (scaled) {
       const factor = { k: 1e3, m: 1e6, b: 1e9 }[scaled[2].toLowerCase()];
-      const approximate = whole(Math.round(Number(scaled[1].replace(',', '.')) * factor));
-      if (approximate != null) return { value: approximate, approximate: true };
+      return { value: whole(Math.round(Number(scaled[1].replace(',', '.')) * factor)), approximate: true };
     }
   }
-  return { value: null, unreadable: true };
+  return { value: whole(value) };
 }
 
-function publicCounts(counts) {
-  const parsed = Object.entries(counts).map(([field, value]) => [field, publicCount(value)]);
-  const result = Object.fromEntries(parsed.map(([field, count]) => [field, count.value]));
-  for (const flag of ['approximate', 'unreadable']) {
-    const fields = parsed.filter(([, count]) => count[flag]).map(([field]) => field);
-    if (fields.length) result[flag + '_counts'] = fields;
-  }
-  return result;
-}
-
-function observedViews(counts, fields, source) {
-  const field = fields.find((name) => counts[name] != null && !counts.approximate_counts?.includes(name))
-    ?? fields.find((name) => counts[name] != null);
-  const approximate = counts.approximate_counts?.filter((name) => !fields.includes(name)) ?? [];
-  const unreadable = counts.unreadable_counts?.filter((name) => !fields.includes(name)) ?? [];
-  if (counts.approximate_counts?.includes(field)) approximate.push('view_count');
-  if (!field && fields.some((name) => counts.unreadable_counts?.includes(name))) unreadable.push('view_count');
-  return { ...counts, view_count: counts[field] ?? null,
-    view_metric: field === 'play_count' ? 'plays' : field ? 'views' : null,
-    views_source: field ? source + ' ' + field : null,
-    approximate_counts: approximate.length ? approximate : undefined,
-    unreadable_counts: unreadable.length ? unreadable : undefined,
-    view_observations: Object.fromEntries(fields.map((name) => [name, {
-      value: counts[name], approximate: counts.approximate_counts?.includes(name) === true,
-    }])),
+function observedCounts(node, source, fields, hideViewsOnGrid = false) {
+  const hidden = node.like_and_view_counts_disabled === true;
+  const candidates = hidden || hideViewsOnGrid ? [] : fields.map((field) => ({ field, ...publicCount(node[field]) }));
+  const view = candidates.find((count) => count.value != null && !count.approximate)
+    ?? candidates.find((count) => count.value != null);
+  const counts = { view_count: view, like_count: publicCount(hidden ? null : node.like_count), comment_count: publicCount(node.comment_count) };
+  const approximate = Object.keys(counts).filter((field) => counts[field]?.value != null && counts[field].approximate);
+  return { view_count: view?.value ?? null, like_count: counts.like_count.value, comment_count: counts.comment_count.value,
+    view_metric: view ? (view.field === 'play_count' ? 'plays' : 'views') : null,
+    views_source: view ? source + ' ' + view.field : null,
+    ...(approximate.length ? { approximate_counts: approximate } : {}),
+    ...(hidden ? { hidden_counts: true } : {}),
   };
 }
 
@@ -93,15 +75,10 @@ export function parseInstagramReels(html, requested) {
     for (const { node } of grid.polaris_clips_connection.edges.filter(Boolean)) {
       const id = node?.code;
       if (node?.product_type !== 'clips' || typeof id !== 'string' || !/^[\w-]+$/.test(id) || reels.has(id)) continue;
-      const hidden = node.like_and_view_counts_disabled === true;
       const viewsHidden = node.user?.user_dict?.views_on_grid_status === 'HIDE_VIEWS_ON_GRID';
       reels.set(id, {
         id, url: `https://www.instagram.com/reel/${id}/`,
-        ...observedViews(publicCounts({ view_count: hidden || viewsHidden ? null : node.view_count,
-          play_count: hidden || viewsHidden ? null : node.play_count,
-          like_count: hidden ? null : node.like_count, comment_count: node.comment_count }),
-          ['play_count', 'view_count'], 'Instagram public Reels grid'),
-        ...(hidden ? { hidden_counts: true } : {}),
+        ...observedCounts(node, 'Instagram public Reels grid', ['play_count', 'view_count'], viewsHidden),
         timestamp: timestamp(node.taken_at), pinned: Array.isArray(node.clips_tab_pinned_user_ids) && grid.pk != null
           ? node.clips_tab_pinned_user_ids.some((id) => String(id) === String(grid.pk)) : null,
       });
@@ -166,18 +143,15 @@ export function parseInstagramReel(html, id) {
   const reel = [...relayData(html, 'xig_polaris_media')].find((p) => p?.code === id)?.if_not_gated_logged_out;
   const source = reel?.video_versions?.find((v) => instagramCdn(v?.url))?.url;
   if (!source || reel.product_type !== 'clips') throw new Error('Instagram public Reel page exposed no downloadable video');
-  const hidden = reel.like_and_view_counts_disabled === true;
   const date = utcDate(timestamp(reel.taken_at));
-  const counts = observedViews(publicCounts({ view_count: hidden ? null : reel.view_count,
-    play_count: hidden ? null : reel.play_count, like_count: hidden ? null : reel.like_count, comment_count: reel.comment_count }),
-    ['view_count', 'play_count'], 'Instagram public Reel');
+  const counts = observedCounts(reel, 'Instagram public Reel', ['view_count', 'play_count']);
   const profile = instagramReelsUrl(reel.user?.username);
   return { source, info: {
     id, extractor_key: 'Instagram', webpage_url: `https://www.instagram.com/reel/${id}/`,
     channel: reel.user?.username, uploader: reel.user?.full_name || reel.user?.username,
     uploader_url: profile?.replace(/reels\/$/, ''),
-    upload_date: date?.replaceAll('-', '') ?? null, description: reel.caption?.text,
-    ...counts, ...(hidden ? { hidden_counts: true } : {}),
+    upload_date: date, description: reel.caption?.text,
+    ...counts,
   } };
 }
 

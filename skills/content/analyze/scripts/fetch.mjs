@@ -52,28 +52,21 @@ export function downloaderArgs(options, url) {
 
 const publicTransport = (url, options) => run('yt-dlp', downloaderArgs(options, url));
 
-// Each numeric observation names a field. Keep coercion at upstream parsers, before validation.
 const NUMBER_FIELDS = {
-  count: { min: 0, max: 100e9, integer: true },
-  medianCount: { min: 0, max: 100e9 },
-  posts: { min: 0, max: 30, integer: true },
-  duration: { min: 0.001, max: 86400 },
-  time: { min: 0, max: 86400 },
-  fps: { min: 0.01, max: 1000 },
-  shots: { min: 1, max: 86400, integer: true },
-  rate: { min: 0, max: 100 },
-  age: { min: 0, max: 366 * 100, integer: true },
-  wpm: { min: 1, max: 1000 },
-  ratio: { min: 0, max: 100e9 },
-  timestamp: { min: 1, max: 4102444799, integer: true },
+  count: [0, 100e9, true],
+  medianCount: [0, 100e9],
+  posts: [0, 30, true],
+  duration: [0.001, 86400],
+  time: [0, 86400],
+  wpm: [1, 1000],
+  timestamp: [1, 4102444799, true],
 };
 
-export function numericEvidence(source, value, kind, approximate = false) {
-  const { min, max, integer } = NUMBER_FIELDS[kind];
-  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
-    && (!integer || Number.isSafeInteger(value)) ? { source, value, approximate } : null;
+export function numberFrom(value, kind) {
+  const [min, max, integer] = NUMBER_FIELDS[kind];
+  return Number.isFinite(value) && value >= min && value <= max
+    && (!integer || Number.isSafeInteger(value)) ? value : null;
 }
-export const numberFrom = (...args) => numericEvidence(...args)?.value ?? null;
 
 export function calendarDate(value, { platform = false } = {}) {
   if (typeof value !== 'string') return null;
@@ -86,52 +79,37 @@ export function calendarDate(value, { platform = false } = {}) {
 const YOUTUBE_SHORT_MAX_SECONDS = 180;
 export const MIN_COMPARISON_PEERS = 5;
 
-// Compare the same platform and feed format, with at least five usable peers. For YouTube,
-// a target needs verified Shorts-list membership and portrait/square playback of at most 180 s;
-// a peer must be from that list and have a verified listing duration within the same limit.
-export function comparisonEligible({ platform, format, duration, width, height, peers, knownShort, playback = false }) {
-  if (numberFrom('baseline.posts', peers, 'posts') == null || peers < MIN_COMPARISON_PEERS) return false;
-  if (platform === 'Youtube') return format === 'short' && knownShort === true
-    && numberFrom('duration', duration, 'duration') != null && duration <= YOUTUBE_SHORT_MAX_SECONDS
-    && (!playback || (Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0))
-    && !(width > height);
-  return (platform === 'Instagram' && format === 'reel') || (platform === 'TikTok' && format === 'video');
+export function shortPlayback({ duration, width, height }) {
+  return numberFrom(duration, 'duration') != null && duration <= YOUTUBE_SHORT_MAX_SECONDS
+    && Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && width <= height;
 }
-
-export const comparisonFormat = (platform) => ({ Youtube: 'short', Instagram: 'reel', TikTok: 'video' })[platform];
 
 export function viewMultiple(views, median) {
-  const count = numberFrom('stats.views', views, 'count');
-  const usual = numberFrom('baseline.median_views', median, 'medianCount');
-  return count != null && usual > 0 ? numberFrom('stats.views / baseline.median_views', count / usual, 'ratio') : null;
+  return numberFrom(views, 'count') != null && numberFrom(median, 'medianCount') > 0 ? views / median : null;
 }
 
-export const playbackDuration = (video) => numberFrom('media_duration', video.media_duration, 'duration')
-  ?? numberFrom('duration', video.duration, 'duration');
+export const playbackDuration = (video) => numberFrom(video.media_duration, 'duration') ?? numberFrom(video.duration, 'duration');
 
 export function viewCount(video, field = 'views') {
-  return numericEvidence('stats.' + field, video.stats?.[field], 'count', video.stats?.approximate_counts?.includes(field));
-}
-
-export function metricRate(count, views) {
-  return count != null && views > 0 ? numberFrom('public counts / matching public view or play count', count / views * 100, 'rate') : null;
+  const value = numberFrom(video.stats?.[field], 'count');
+  return value == null ? null : { value, approximate: video.stats?.approximate_counts?.includes(field) === true };
 }
 
 export function countAge(video) {
   const upload = calendarDate(video.upload_date, { platform: true });
   const capture = calendarDate(video.fetched_at, { platform: true });
   if (!upload || !capture) return null;
-  return numberFrom('fetched_at minus upload_date', (Date.parse(capture) - Date.parse(upload)) / 864e5, 'age');
+  const days = (Date.parse(capture) - Date.parse(upload)) / 864e5;
+  return days >= 0 ? days : null;
 }
 
 export const tinyMultiple = (multiple) => multiple > 0 && multiple < 0.01 ? '<0.01' : null;
 
 export function shotEvidence(video) {
   const duration = playbackDuration(video), cuts = video.shots?.cuts;
-  if (!duration || !Array.isArray(cuts) || !cuts.every((time, i) => numberFrom('shots.cuts[]', time, 'time') != null
+  if (!duration || !Array.isArray(cuts) || !cuts.every((time, i) => numberFrom(time, 'time') != null
     && time > (cuts[i - 1] ?? 0) && time < duration)) return { cuts: null, shots: null, average: null };
-  const shots = numberFrom('shots.cuts.length plus one', cuts.length + 1, 'shots');
-  return { cuts, shots, average: shots == null ? null : duration / shots };
+  return { cuts, shots: cuts.length + 1, average: duration / (cuts.length + 1) };
 }
 
 export function frameEvidence(video, kind) {
@@ -139,7 +117,7 @@ export function frameEvidence(video, kind) {
   const times = frames?.times, max = kind === 'hook' ? 6 : 48;
   if (kind === 'sheet' && frames?.presentation_timestamps !== true) return null;
   return duration && Array.isArray(times) && times.length && times.length <= max
-    && times.every((time, i) => numberFrom('frames.' + kind + '.times[]', time, 'time') != null
+    && times.every((time, i) => numberFrom(time, 'time') != null
       && time < duration && time >= (times[i - 1] ?? 0)) ? times : null;
 }
 
@@ -203,44 +181,38 @@ export function spokenLines(transcript, duration = Infinity) {
   return transcript.flatMap(({ text, start, end }) => {
     const spoken = String(text ?? '').replace(stageCue, ' ').trim();
     const words = spoken.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
-    if (!words || numberFrom('transcript[].start', start, 'time') == null || numberFrom('transcript[].end', end, 'time') == null || start < 0 || start >= duration || end < start) return [];
+    if (!words || numberFrom(start, 'time') == null || numberFrom(end, 'time') == null || start < 0 || start >= duration || end < start) return [];
     return [{ text: spoken, start, end: Math.min(end, duration), words }];
   });
 }
 
 export function validWordTimings(words) {
   return Array.isArray(words) && words.every((word, i) => typeof word?.w === 'string' && word.w.trim()
-    && numberFrom('transcript_words[].start', word.start, 'time') != null
-    && numberFrom('transcript_words[].end', word.end, 'time') != null
+    && numberFrom(word.start, 'time') != null
+    && numberFrom(word.end, 'time') != null
     && word.end >= word.start && (!i || word.start >= words[i - 1].start));
 }
 
-export function speechMetrics(transcript, mediaDuration, wordTimings, { known = true, cutoff = mediaDuration } = {}) {
-  const exact = validWordTimings(wordTimings);
-  const source = exact ? wordTimings.map(({ w, start, end }) => ({ text: w, start, end })) : transcript;
+export function speechMetrics(transcript, mediaDuration, wordTimings, cutoff = mediaDuration) {
+  const source = validWordTimings(wordTimings) ? wordTimings.map(({ w, start, end }) => ({ text: w, start, end })) : transcript;
   const lines = spokenLines(source, cutoff ?? Infinity);
+  if (!lines.length) return { words: null, speech_span: null, wpm: null };
   const words = lines.reduce((total, line) => total + line.words, 0);
   const start = Math.min(...lines.map((line) => line.start)), end = Math.max(...lines.map((line) => line.end));
-  const span = end - start;
-  const hasUnknownPace = mediaDuration == null && source.some((line) => line.end > cutoff);
-  const opening = lines.reduce((total, line) => total + (line.start >= 3 ? 0 : exact ? line.words
-    : line.words * Math.min(1, (3 - line.start) / Math.max(line.end - line.start, 0.01))), 0);
-  return { words: known ? words : null, speech_span: span > 0 ? { start, end } : null,
-    wpm: span > 0 && !hasUnknownPace ? numberFrom('timed words / speech span', Math.round(words * 60 / span), 'wpm') : null,
-    first_word_s: lines.length ? start : null, words_first_3s: lines.length ? Math.round(opening) : null };
+  const speech_span = end > start ? { start, end } : null;
+  // Legacy metadata duration can disagree with the physical clip. Do not use it to trim captions into a pace.
+  const canMeasure = speech_span && (mediaDuration != null || !source.some((line) => line.end > cutoff));
+  return { words, speech_span, wpm: canMeasure ? numberFrom(Math.round(words * 60 / (end - start)), 'wpm') : null };
 }
 
 const ptsSeconds = (time, start) => +(time - start).toFixed(6);
 
 function probeMedia(mp4) {
   const { format, streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
-    '-show_entries', 'format=start_time,duration:stream=avg_frame_rate,width,height', '-of', 'json', mp4]));
-  const [frames, seconds] = streams?.[0]?.avg_frame_rate?.split('/').map(Number) ?? [];
-  const averageFps = frames / seconds;
+    '-show_entries', 'format=start_time,duration:stream=width,height', '-of', 'json', mp4]));
   const reported = Number(format?.duration);
-  return { start: Number(format?.start_time) || 0, duration: numberFrom('ffprobe format.duration', reported, 'duration'),
-    width: streams?.[0]?.width, height: streams?.[0]?.height,
-    averageFps: numberFrom('ffprobe stream.avg_frame_rate', averageFps, 'fps') };
+  return { start: Number(format?.start_time) || 0, duration: numberFrom(reported, 'duration'),
+    width: streams?.[0]?.width, height: streams?.[0]?.height };
 }
 
 function shotCuts(mp4, start) {
@@ -268,18 +240,23 @@ export function sheetTimes(cuts, dur, max = SHEET_FRAME_LIMIT) {
   return t.length <= max ? t : Array.from({ length: max }, (_, i) => t[Math.round((i * (t.length - 1)) / (max - 1))]);
 }
 
-export function nearestOpeningFrames(sourceTimes, duration) {
-  const picked = [];
-  for (let target = 0; target < Math.min(duration, OPENING_WINDOW_SECONDS); target += 0.5) {
-    let best = null, distance = Infinity;
-    for (const [index, time] of sourceTimes.entries()) {
-      if (!(time >= 0 && time < duration)) continue;
-      const delta = Math.abs(Math.round((time - target) * 1e6));
-      if (delta < distance) { best = { index, time }; distance = delta; }
-    }
-    if (best) picked.push(best);
+function nearestFrame(times, target, start, end) {
+  let best, distance = Infinity;
+  for (const [index, time] of times.entries()) {
+    if (!(time >= start && time < end)) continue;
+    const delta = Math.abs(Math.round((time - target) * 1e6));
+    if (delta < distance) { best = { index, time }; distance = delta; }
   }
-  return picked;
+  return best;
+}
+
+export function nearestOpeningFrames(times, duration) {
+  const picks = [];
+  for (let target = 0; target < Math.min(duration, OPENING_WINDOW_SECONDS); target += 0.5) {
+    const pick = nearestFrame(times, target, 0, duration);
+    if (pick) picks.push(pick);
+  }
+  return picks;
 }
 
 function presentationTimes(mp4, start) {
@@ -311,17 +288,12 @@ function writeFrameTiles(mp4, picks, dir, name, cols) {
   }
 }
 
-export function selectSheetFrames(times, cuts, dur) {
+function selectSheetFrames(times, cuts, dur) {
   const edges = [0, ...cuts, dur];
-  return sheetTimes(cuts, dur).flatMap((target) => {
-    const shot = edges.findIndex((edge, i) => edge <= target && target < edges[i + 1]);
-    let best = null;
-    for (const [index, time] of times.entries()) {
-      if (!(time >= edges[shot] && time < edges[shot + 1])) continue;
-      if (!best || Math.abs(time - target) < Math.abs(best.time - target)) best = { index, time };
-    }
-    return best ? [best] : [];
-  });
+  return sheetTimes(cuts, dur).map((target) => {
+    const end = edges.findIndex((edge) => edge > target);
+    return nearestFrame(times, target, edges[end - 1], edges[end]);
+  }).filter(Boolean);
 }
 
 function frames(mp4, cuts, dur, start, dir) {
@@ -337,39 +309,23 @@ function frames(mp4, cuts, dur, start, dir) {
 
 // TikTok uses zero as a missing-count sentinel on its flat list. Instagram reports actual zero plays.
 export const eligiblePeer = (entry, targetId, nowSec, observedZeros) => String(entry.id) !== String(targetId)
-  && numberFrom('view_count', entry.view_count, 'count') != null && entry.view_count >= (observedZeros ? 0 : 1)
+  && numberFrom(entry.view_count, 'count') != null && entry.view_count >= (observedZeros ? 0 : 1)
   && !freshPost(entry, nowSec);
 
 export function freshPost(entry, nowSec) {
-  const timestamp = numberFrom('entry.timestamp', entry.timestamp, 'timestamp');
+  const timestamp = numberFrom(entry.timestamp, 'timestamp');
   return timestamp != null && nowSec - timestamp < 3 * 86400;
 }
 
 export function baselineStats(entries, targetId, nowSec, views, { observedZeros = false } = {}) {
   const ok = entries.filter((e) => eligiblePeer(e, targetId, nowSec, observedZeros)).slice(0, 30);
   if (ok.length < MIN_COMPARISON_PEERS) return null;
-  const med = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-  const mv = med(ok.map((e) => e.view_count));
-  // A rate needs at least 5 posts that report the count; missing counts stay missing, not 0%.
-  const rate = (k, dp) => {
-    const xs = ok.filter((e) => !e.approximate_counts?.includes(k))
-      .map((e) => metricRate(numberFrom(k, e[k], 'count'), e.view_count)).filter((value) => value != null);
-    return xs.length >= MIN_COMPARISON_PEERS ? +med(xs).toFixed(dp) : null;
-  };
-  const validTime = (entry) => numberFrom('entry.timestamp', entry.timestamp, 'timestamp');
-  const dated = ok.map(validTime).filter((time) => time != null);
-  const durs = ok.map((e) => numberFrom('entry.duration', e.duration, 'duration')).filter((duration) => duration != null);
-  const times = entries.map(validTime).filter((time) => time != null), span = (Math.max(...times) - Math.min(...times)) / (7 * 86400);
-  const url = (e) => [e.webpage_url, e.url].find((u) => /^https:\/\//.test(String(u))) ?? null;
-  return { posts: ok.length, median_views: mv, median_like_pct: rate('like_count', 2),
-    multiple: viewMultiple(views, mv), from: dated.length ? new Date(Math.min(...dated) * 1000).toISOString().slice(0, 10) : null,
-    median_comment_pct: rate('comment_count', 3), median_share_pct: rate('repost_count', 3), median_save_pct: rate('save_count', 3),
-    median_duration_s: durs.length >= 5 ? med(durs) : null,
-    posts_per_week: times.length >= 5 && span > 0 ? +((times.length - 1) / span).toFixed(1) : null,
-    // The creator's other recent hits (2x their median or more): a free outlier list for ideas.
-    outliers: ok.filter((e) => mv > 0 && e.view_count >= 2 * mv).sort((a, b) => b.view_count - a.view_count).slice(0, 5)
-      .map((e) => ({ id: String(e.id), title: String(e.title || e.description || '').slice(0, 160), url: url(e), views: e.view_count, multiple: viewMultiple(e.view_count, mv),
-        date: validTime(e) != null ? new Date(e.timestamp * 1000).toISOString().slice(0, 10) : null })) };
+  const sorted = ok.map((e) => e.view_count).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median_views = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const dated = ok.map((e) => numberFrom(e.timestamp, 'timestamp')).filter((time) => time != null);
+  return { posts: ok.length, median_views, multiple: viewMultiple(views, median_views),
+    from: dated.length ? new Date(Math.min(...dated) * 1000).toISOString().slice(0, 10) : null };
 }
 
 // The creator's 30 most recent posts from the flat channel list (no downloads). null when there is no list for this platform.
@@ -416,34 +372,27 @@ export function channelListing(list) {
 }
 
 export { YOUTUBE_SHORT_MAX_SECONDS };
-export function isYoutubeShort(info, entries, duration, peers = MIN_COMPARISON_PEERS) {
-  return comparisonEligible({ platform: 'Youtube', format: 'short', duration, width: info.width, height: info.height,
-    peers, playback: true, knownShort: entries.some((entry) => String(entry?.id) === String(info.id)) });
-}
-
 export function listingPeers(entries, platform) {
-  const format = comparisonFormat(platform);
-  return entries.filter(({ duration, width, height }) => comparisonEligible({
-    platform, format, duration, width, height, knownShort: true, peers: MIN_COMPARISON_PEERS,
-  }));
+  return entries.filter((entry) => entry && (platform !== 'Youtube'
+    || (numberFrom(entry.duration, 'duration') != null && entry.duration <= YOUTUBE_SHORT_MAX_SECONDS && !(entry.width > entry.height))));
 }
 
 function baseline(info, media) {
-  const platform = info.extractor_key, format = comparisonFormat(platform);
-  if (platform === 'Youtube' && !comparisonEligible({ platform, format, ...media, knownShort: true, playback: true, peers: MIN_COMPARISON_PEERS }))
+  const platform = info.extractor_key;
+  if (platform === 'Youtube' && !shortPlayback(media))
     return { error: media.duration > YOUTUBE_SHORT_MAX_SECONDS ? 'YouTube video exceeds Shorts length' : 'YouTube Shorts playback was not verified' };
   const list = channelUrl(info);
-  if (!list) return { error: `no channel list for ${platform}` };
+  if (!list) return { error: 'no public comparison list' };
   const { entries } = channelListing(list);
   if (!entries.length) return { error: 'channel list fetch failed' };
-  if (platform === 'Youtube' && !isYoutubeShort({ ...info, ...media }, entries, media.duration)) return { error: 'not confirmed as a YouTube Short' };
-  const peers = listingPeers(entries, platform);
-  return { ...(baselineStats(peers, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' }), format };
+  if (platform === 'Youtube' && !entries.some((entry) => entry?.id === info.id)) return { error: 'not confirmed as a YouTube Short' };
+  const usual = baselineStats(listingPeers(entries, platform), info.id, Date.now() / 1000, info.view_count);
+  return usual ? { ...usual, format: platform === 'Youtube' ? 'short' : 'video' } : { error: 'fewer than 5 usable posts' };
 }
 
 function instagramCounts(info, grid) {
   const hidden = info.hidden_counts || grid?.hidden_counts;
-  const approximate_counts = [], unreadable_counts = [];
+  const approximate_counts = [];
   const result = {};
   for (const [name, field] of [['views', 'view_count'], ['likes', 'like_count'], ['comments', 'comment_count']]) {
     if (hidden && name !== 'comments') { result[name] = null; continue; }
@@ -452,21 +401,17 @@ function instagramCounts(info, grid) {
       ?? candidates.find((x) => x[field] != null);
     result[name] = found?.[field] ?? null;
     if (found?.approximate_counts?.includes(field)) approximate_counts.push(name);
-    if (!found && candidates.some((x) => x.unreadable_counts?.includes(field))) unreadable_counts.push(name);
     if (name === 'views' && found) {
       result.views_source = found.views_source ?? (found === grid ? 'Instagram public Reels grid' : undefined);
       result.view_metric = found.view_metric;
-      result.view_observations = { page: info.view_observations, grid: grid?.view_observations };
     }
   }
-  return { ...result, ...(approximate_counts.length ? { approximate_counts } : {}), ...(unreadable_counts.length ? { unreadable_counts } : {}) };
+  return { ...result, ...(approximate_counts.length ? { approximate_counts } : {}) };
 }
 
 export function instagramComparison(info, reels, nowSec) {
   const counts = instagramCounts(info, reels.find((r) => r.id === info.id));
-  const usable = reels.filter((r) => r.pinned !== true);
-  const matching = usable.filter((r) => !counts.view_metric || r.view_metric === counts.view_metric);
-  const peers = matching.filter((r) => !r.approximate_counts?.includes('view_count'));
+  const peers = reels.filter((r) => r.pinned !== true && r.view_count != null && !r.approximate_counts?.includes('view_count'));
   const peerMetric = counts.view_metric ?? peers[0]?.view_metric;
   const sameField = peers.filter((r) => r.view_metric === peerMetric);
   const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
@@ -475,8 +420,6 @@ export function instagramComparison(info, reels, nowSec) {
     ...counts, baseline: usual ? {
       ...usual, format: 'reel', source: 'Instagram public Reels grid',
       view_metric: peerMetric,
-      undated_posts: sameField.filter((r) => eligiblePeer(r, info.id, nowSec, true) && r.timestamp == null).length,
-      unknown_pin_posts: sameField.filter((r) => eligiblePeer(r, info.id, nowSec, true) && r.pinned == null).length,
       ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
         : exactViews == null ? { error: 'exact reel view count unavailable from public sources' } : {}),
     } : { error: 'fewer than 5 usable peers on the public Reels grid' },
@@ -595,27 +538,27 @@ async function build(url, dir, { keep, transcribe }, grids) {
   const { transcript, transcript_source, transcript_words } = readTranscript(dir, mp4, transcribe);
 
   const media = probeMedia(mp4);
-  const platformDuration = numberFrom('duration', info.duration, 'duration');
+  const platformDuration = numberFrom(info.duration, 'duration');
   const playback = media.duration ?? platformDuration;
   if (!playback) throw new Error('video duration is unavailable');
   const cuts = shotCuts(mp4, media.start).filter((time) => time < playback);
   const fr = frames(mp4, cuts, playback, media.start, dir);
   const { views, likes, comments, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
-  const v = numberFrom('stats.views', views, 'count');
+  const v = numberFrom(views, 'count');
   const video = {
     // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
     url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: info.upload_date, duration: playback, platform_duration: platformDuration, media_duration: media.duration, media_width: media.width, media_height: media.height, media_average_fps: media.averageFps, caption: info.description || info.title,
-    stats: { views: v, likes: numberFrom('like_count', likes, 'count'), comments: numberFrom('comment_count', comments, 'count'),
-      ...countEvidence, shares: numberFrom('repost_count', info.repost_count, 'count'), saves: numberFrom('save_count', info.save_count, 'count') },
-    followers: numberFrom('channel_follower_count', info.channel_follower_count, 'count'), fetched_at: new Date().toISOString().slice(0, 10),
+    upload_date: calendarDate(info.upload_date, { platform: true }), duration: playback, media_duration: media.duration,
+    media_width: media.width, media_height: media.height, caption: info.description || info.title,
+    stats: { views: v, likes: numberFrom(likes, 'count'), comments: numberFrom(comments, 'count'),
+      ...countEvidence, shares: numberFrom(info.repost_count, 'count'), saves: numberFrom(info.save_count, 'count') },
+    followers: numberFrom(info.channel_follower_count, 'count'), fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(playback / (cuts.length + 1)).toFixed(2), cuts },
     frames: fr, transcript_source: !transcript.length && transcript_note ? `none: ${transcript_note}` : transcript_source,
-    transcript_note, transcript, transcript_words, ...speechMetrics(transcript, media.duration, transcript_words,
-      { known: transcript.length > 0, cutoff: playback }),
+    transcript_note, transcript, transcript_words, ...speechMetrics(transcript, media.duration, transcript_words, playback),
   };
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
   for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
@@ -751,7 +694,7 @@ if (isMain()) {
       try {
         const v = await one(requested.get(attempt.url).input, outDir, opts, grids);
         Object.assign(attempt, { status: 'ok', id: v.id });
-        console.log(`${v.id}	${v.uploader}	${v.stats.views ?? '?'} ${v.stats.view_metric ?? 'views'}	${v.baseline.multiple ?? '?'}x usual	${v.transcript_source}	${v.shots.count} shots`);
+        console.log(`${v.id}	${v.uploader}	${v.stats.views == null ? '' : `${v.stats.views} ${v.stats.view_metric ?? 'views'}`}	${v.baseline.multiple == null ? '' : v.baseline.multiple + 'x usual'}	${v.transcript_source}	${v.shots.count} shots`);
       } catch (error) {
         failed++;
         const reason = error.message.replace(/https?:\/\/[^\s"'<>]+/g, (value) => value.split(/[?#]/, 1)[0])

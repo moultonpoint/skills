@@ -4,9 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { calendarDate, comparisonEligible, comparisonFormat, countAge, framedShots, frameEvidence, metricRate,
-  numberFrom, playbackDuration, shotEvidence, tinyMultiple, viewCount, viewMultiple,
-  speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS, lockRun, publishReportFiles, readFetchResults } from './fetch.mjs';
+import { calendarDate, countAge, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
+  shotEvidence, tinyMultiple, viewCount, viewMultiple, speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS,
+  lockRun, publishReportFiles, readFetchResults } from './fetch.mjs';
 import { checkAnalysisNumbers } from './analysis-numbers.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -101,10 +101,11 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
     let prevEnd = 0;
     for (const b of Array.isArray(a.structure) ? a.structure : []) {
       if (!object(b) || !text(b.beat) || !text(b.t)) { out.push(`${v.id}: each structure entry needs t and beat text`); continue; }
-      const m = String(b?.t).match(/^(\d+):([0-5]\d)\s*[–-]\s*(\d+):([0-5]\d)$/);
-      if (!m) { out.push(`${v.id}: structure time "${b?.t}" is not m:ss–m:ss`); continue; }
-      const [s0, s1] = [m[1] * 60 + +m[2], m[3] * 60 + +m[4]];
-      if (s0 < prevEnd || s1 < s0 || s0 >= duration || s1 > duration) out.push(`${v.id}: structure time "${b.t}" overlaps the previous beat, runs backwards or passes the ${duration ?? "unverified"} s video`);
+      const seconds = span(b.t);
+      if (!seconds) { out.push(`${v.id}: structure time "${b.t}" is not m:ss–m:ss`); continue; }
+      const [s0, s1] = seconds;
+      if (duration == null || s0 < prevEnd || s1 <= s0 || s0 >= duration || s1 > Math.ceil(duration))
+        out.push(`${v.id}: structure time "${b.t}" overlaps another beat, has no length or passes the video`);
       prevEnd = s1;
     }
   }
@@ -119,11 +120,11 @@ export function check(an, vids, fetched = vids.map((v) => v.id)) {
       else for (const id of p.videos) if (!byId.has(id)) out.push(`pattern "${p.title}" cites unknown video ${id}`);
     }
   }
-  return out.length ? out : checkAnalysisNumbers(an, vids, metrics, fx);
+  return out.length ? out : checkAnalysisNumbers(an, vids, metrics);
 }
 
 const viewLabel = (video) => video.stats?.view_metric === 'plays' || (video.platform === 'Instagram'
-  && (video.stats?.views_source === 'Instagram public Reels grid' || video.stats?.views_source?.endsWith(' play_count'))) ? 'plays' : 'views';
+  && (video.stats?.views_source === 'Instagram public Reels grid' || video.stats?.views_source?.endsWith?.(' play_count'))) ? 'plays' : 'views';
 const approx = (value, estimated) => value == null ? '' : (estimated ? '~' : '') + value;
 export function unframed(video) {
   const shots = shotEvidence(video), framed = framedShots(shots.cuts, playbackDuration(video), frameEvidence(video, 'sheet'));
@@ -135,9 +136,7 @@ const vsNormal = (v) => {
   if (b.median_views == null) return `No usual to compare${v.baseline?.error ? `: ${esc(v.baseline.error)}` : ''}.`;
   const source = b.source === 'Instagram public Reels grid' ? 'reels from the public grid' : 'recent posts';
   const time = b.from ? ` since ${day(b.from)}` : '';
-  const undated = b.undated_posts ? ` ${b.undated_posts} of these reels have no upload date, so their freshness is unknown.` : '';
-  const pins = b.unknown_pin_posts ? ` Pin status was unavailable for ${b.unknown_pin_posts} of these reels.` : '';
-  return `Their usual is the middle of ${b.posts} other ${source}${time}.${undated}${pins}`;
+  return `Their usual is the middle of ${b.posts} other ${source}${time}. Undated posts can enter the comparison.`;
 };
 
 const ext = (u, t) => URL.canParse(u) && ['https:', 'http:'].includes(new URL(u).protocol) ? `<a href="${esc(new URL(u).href)}" target="_blank" rel="noopener">${t}<span class="sr"> (new tab)</span></a>` : t;
@@ -152,46 +151,18 @@ const out = (href, t) => `<a href="${href}" target="_blank" rel="noopener">${t}<
 // Brand face, subset to Latin (assets/space-grotesk.woff2, SIL OFL). Missing file: the system sans takes over.
 const font = (() => { try { return `@font-face{font-family:"Space Grotesk";src:url(data:font/woff2;base64,${fs.readFileSync(new URL('../assets/space-grotesk.woff2', import.meta.url)).toString('base64')}) format("woff2");font-weight:300 700;font-display:swap}`; } catch { return ''; } })();
 
-// Two digits under 1×, two decimals up to 1.1×, then one; a rounded figure never crosses the 1×, 1.1× or 1.5× lines the report draws.
-export const fx = (m) => { let s = tinyMultiple(m) ?? (m < 1 ? String(+m.toPrecision(2)) : m < 1.1 ? m.toFixed(2) : m < 9.95 ? m.toFixed(1) : String(Math.round(m)));
-  if ([1, BEAT, 1.5].some((t) => m < t && +s >= t)) s = (Math.floor(m * 100) / 100).toFixed(2);
-  else if (m > BEAT && +s === BEAT) s = m.toFixed(2);
-  return s + '×'; };
-// Baselines are good to about ±10%, so a video beats its usual only past 1.1×.
-const BEAT = 1.1;
+export const fx = (multiple) => (tinyMultiple(multiple) ?? (+multiple.toFixed(2)).toString()) + '×';
 const mx = (v) => (mult(v) != null ? esc(fx(mult(v))) : '');
-export function comparisonEvidence(v) {
-  const b = v.baseline ?? {}, platform = v.platform;
-  const format = b.format ?? (platform === 'Youtube' ? null : comparisonFormat(platform));
-  const duration = numberFrom('media_duration', v.media_duration, 'duration');
-  if (!comparisonEligible({ platform, format, duration, width: v.media_width, height: v.media_height,
-    peers: b.posts, knownShort: format === 'short', playback: true })) return {};
-  const median = numberFrom('baseline.median_views', b.median_views, 'medianCount');
-  if (median == null) return {};
-  const peerCount = (field) => {
-    const count = numberFrom('baseline.' + field, b[field], 'posts');
-    return count != null && count <= b.posts ? count : null;
-  };
-  const source = b.source === 'Instagram public Reels grid' ? b.source : undefined;
-  const views = viewCount(v);
-  const postsPerWeek = numberFrom('baseline.posts_per_week', b.posts_per_week, 'ratio');
-  const rates = Object.fromEntries(['like', 'comment', 'share', 'save'].map((kind) => {
-    const field = 'median_' + kind + '_pct';
-    return [field, numberFrom('baseline.' + field, b[field], 'rate')];
-  }));
-  return { ...rates, posts: b.posts, source, from: uploadDate(b.from), median_views: median,
-    median_duration_s: numberFrom('baseline.median_duration_s', b.median_duration_s, 'duration'),
-    posts_per_week: postsPerWeek <= 168 ? postsPerWeek : null,
-    undated_posts: peerCount('undated_posts'), unknown_pin_posts: peerCount('unknown_pin_posts'),
-    view_metric: ['plays', 'views'].includes(b.view_metric) ? b.view_metric : undefined,
-    multiple: !b.error && views && !views.approximate && (!b.view_metric || b.view_metric === viewLabel(v))
-      ? viewMultiple(views.value, median) : null,
-    outliers: Array.isArray(b.outliers) ? b.outliers.slice(0, 5).flatMap((post) => {
-      const count = numberFrom('baseline.outliers[].views', post?.views, 'count');
-      const multiple = viewMultiple(count, median);
-      return multiple >= 2 ? [{ ...post, views: count, multiple, date: uploadDate(post.date) }] : [];
-    }) : [],
-  };
+function comparisonEvidence(v) {
+  const b = v.baseline ?? {}, views = viewCount(v), median = numberFrom(b.median_views, 'medianCount');
+  const metric = ['plays', 'views'].includes(b.view_metric) ? b.view_metric : viewLabel(v);
+  if (!(numberFrom(b.posts, 'posts') >= 5) || median == null) return {};
+  if (v.platform === 'Youtube' && (b.format !== 'short' || !shortPlayback({
+    duration: v.media_duration, width: v.media_width, height: v.media_height,
+  }) || v.duration > YOUTUBE_SHORT_MAX_SECONDS)) return {};
+  if (!['Youtube', 'Instagram', 'TikTok'].includes(v.platform)) return {};
+  return { posts: b.posts, source: b.source, from: uploadDate(b.from), median_views: median, view_metric: metric,
+    multiple: !b.error && views && !views.approximate && metric === viewLabel(v) ? viewMultiple(views.value, median) : null };
 }
 const mult = (v) => comparisonEvidence(v).multiple ?? null;
 function baselineGroup(v) {
@@ -218,40 +189,33 @@ function rankedVideos(vids) {
 const at = (v) => v.anchor;
 const span = (t) => { const m = String(t).match(/^(\d+):([0-5]\d)\s*[–-]\s*(\d+):([0-5]\d)$/); return m && [m[1] * 60 + +m[2], m[3] * 60 + +m[4]]; };
 const pct = (x) => `${+Math.max(0, Math.min(100, x * 100)).toFixed(1)}%`;
-const med = (xs) => { const s = xs.filter((x) => x != null).sort((a, b) => a - b), m = s.length >> 1; return !s.length ? null : s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const secs = (x) => (x == null ? '–' : x < 60 ? `${x.toFixed(1)}\u00a0s` : mmss(x));
 const plural = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
 const ago = (d) => (d == null ? '' : `${d < 60 ? plural(d, 'day') : plural(Math.round(d / 30.4), 'month')} old`);
 // Cut by grapheme, so an emoji or an accented letter is never split.
 const GR = new Intl.Segmenter('en', { granularity: 'grapheme' });
 export const cut = (t, max = Infinity) => { const c = [...GR.segment(t)].map((g) => g.segment); if (c.length <= max) return t; const s = c.slice(0, max - 1).join(''), w = s.replace(/\s+\S*$/, ''); return (w.length > s.length * 0.6 ? w : s).trimEnd() + '…'; };
-// Engagement as shown: a * when the platform reported fewer than the four counts it adds up.
-const eng = (x) => (x.engagement_pct == null ? null : `${approx(x.engagement_pct, Object.values(x.estimated).some(Boolean))}%${x.engagement_counts < 4 ? '*' : ''}`);
-
 // These measurements are shared by the report, board, CSV and analysis guard.
 export function metrics(v) {
   const observations = Object.fromEntries(['views', 'likes', 'comments', 'shares', 'saves'].map((key) => [key, viewCount(v, key)]));
-  const { views, ...interactions } = observations;
+  const { views } = observations;
   const amount = views?.value ?? null, age = countAge(v), label = viewLabel(v);
-  const round = (value, places) => value == null ? null : +value.toFixed(places);
-  const rate = (key, places) => round(metricRate(interactions[key]?.value, amount), places);
-  const counts = Object.values(interactions).filter(Boolean);
-  const followers = numberFrom('followers', v.followers, 'count');
-  const duration = playbackDuration(v), media = numberFrom('media_duration', v.media_duration, 'duration');
+  const duration = playbackDuration(v), media = numberFrom(v.media_duration, 'duration');
   const tx = Array.isArray(v.transcript) ? v.transcript : [];
-  const speech = speechMetrics(tx, media, v.transcript_words, { known: tx.length > 0 || v.transcript_source === 'none: local transcriber found no words', cutoff: duration ?? 0 });
-  const shots = shotEvidence(v);
-  const estimated = Object.fromEntries(Object.keys(interactions).map((key) => [key, views?.approximate || interactions[key]?.approximate]));
+  const speech = speechMetrics(tx, media, v.transcript_words, duration ?? 0);
+  const shots = shotEvidence(v), baseline = comparisonEvidence(v);
+  const perDay = views && !views.approximate && age > 0 ? Math.round(amount / age) : null;
+  const rates = Object.fromEntries(['like', 'comment', 'share', 'save'].map((key) => {
+    const count = observations[key + 's'];
+    const rate = count && !count.approximate && !views?.approximate && amount > 0 ? count.value / amount * 100 : null;
+    return [key + '_pct', rate != null && rate <= 100 ? +rate.toFixed(key === 'like' ? 2 : 3) : null];
+  }));
   return {
-    ...speech, observations, estimated, view_label: label, baseline: comparisonEvidence(v), multiple: mult(v),
+    ...speech, ...rates, observations, view_label: label, baseline, multiple: baseline.multiple ?? null,
     views: label === 'views' ? amount : null, plays: label === 'plays' ? amount : null, age_days: age,
-    views_per_day: label === 'views' && amount != null && age > 0 ? Math.round(amount / age) : null,
-    plays_per_day: label === 'plays' && amount != null && age > 0 ? Math.round(amount / age) : null,
-    followers, views_per_follower: label === 'views' && amount != null && followers > 0 ? round(amount / followers, 2) : null,
-    engagement_pct: counts.length ? round(metricRate(counts.reduce((sum, count) => sum + count.value, 0), amount), 2) : null,
-    engagement_counts: counts.length || null,
-    like_pct: rate('likes', 2), comment_pct: rate('comments', 3), share_pct: rate('shares', 3), save_pct: rate('saves', 3),
-    duration_s: duration, shots: shots.shots, avg_shot_s: round(shots.average, 2), first_cut_s: shots.cuts?.[0] ?? null,
+    views_per_day: label === 'views' ? perDay : null, plays_per_day: label === 'plays' ? perDay : null,
+    followers: numberFrom(v.followers, 'count'), duration_s: duration, shots: shots.shots,
+    avg_shot_s: shots.average == null ? null : +shots.average.toFixed(2), first_cut_s: shots.cuts?.[0] ?? null,
     hashtags: [...new Set(String(v.caption || '').match(/#[\p{L}\p{N}_]+/gu) || [])], sound: v.sound?.track ? [v.sound.track, v.sound.artist].filter(Boolean).join(' by ') : null,
   };
 }
@@ -285,29 +249,25 @@ function timeline(v, beats) {
 function brief(v, a, frame, pos) {
   const h = a.hook || {}, x = metrics(v);
   const head = opener(a);
-  const facts = [esc(creatorLabel(v)), viewSummary(x), eng(x) && `${eng(x)} engagement`, `first cut ${x.first_cut_s != null ? secs(x.first_cut_s) : x.shots == null ? '–' : 'none'}`, lengthLabel(x), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ');
+  const facts = [esc(creatorLabel(v)), viewSummary(x), `first cut ${x.first_cut_s != null ? secs(x.first_cut_s) : x.shots == null ? '–' : 'none'}`, lengthLabel(x), ext(v.url, `Watch on ${esc(PLATFORM[v.platform] || 'the original post')}`)].filter(Boolean).join(' · ');
   return `<article class="brief" id="${at(v)}"><i class="thumb${frame ? ` ${frame}` : ''}"></i><div><p class="crumb"><span class="num">${pos.i + 1}<small>/${pos.n}</small></span>${day(uploadDate(v.upload_date))}</p><h3>${head}</h3><p class="facts">${facts}</p>${a.steal?.length ? list(a.steal.slice(0, 2)) : prose(a.idea)}</div><p class="x${mult(v) == null ? ' none' : ''}">${mult(v) != null ? mx(v) : 'No usual'}</p></article>`;
 }
 
 function videoCard(v, a, dir, frame, board, pos) {
   const h = a.hook || {}, m = mult(v), s = v.stats ?? {}, x = metrics(v), b = x.baseline;
-  const vs = (mine, theirs, estimated) => (mine == null ? '' : ` <small>${esc(approx(mine, estimated))}%${theirs != null ? ` · usual ${theirs}%` : ''}</small>`);
   const creator = creatorLabel(v);
   const sheetTimes = frameEvidence(v, 'sheet'), missingShots = unframed(v);
   const sheet = img(dir, v.id, 'sheet.jpg', `Contact sheet${creator ? ` from ${creator}` : ''}`);
   const head = opener(a);
   const rows = [['Visual', h.visual !== a.layout && h.visual], ['Type', h.type], ['Why it may work', h.why_it_works]]
     .filter(([, x]) => x).map(([k, x]) => `<div><dt>${k}</dt><dd>${prose(x)}</dd></div>`).join('');
-  const rows2 = [[x.view_label === 'plays' ? 'Plays' : 'Views', observedCount(x) || null, '', true],
-    ['Avg per day', approx(x.views_per_day ?? x.plays_per_day, x.observations.views?.approximate) || null, x.age_days != null ? ` <small>${x.age_days} d old</small>` : '', true], ['Followers', x.followers],
-    ['Views/follower', approx(x.views_per_follower, x.observations.views?.approximate) || null, '', true], ['Engagement', eng(x), '', true],
-    ['Likes', observedCount(x, 'likes') || null, vs(x.like_pct, b.median_like_pct, x.estimated.likes), true], ['Comments', observedCount(x, 'comments') || null, vs(x.comment_pct, b.median_comment_pct, x.estimated.comments), true],
-    ['Shares', observedCount(x, 'shares') || null, vs(x.share_pct, b.median_share_pct, x.estimated.shares), true], ['Saves', observedCount(x, 'saves') || null, vs(x.save_pct, b.median_save_pct, x.estimated.saves), true]];
-  // Counts the platform didn't report are left out rather than listed as n/a.
-  const stats = [...rows2.filter(([, val]) => val != null).map(([k, val, extra = '', raw, unit = '']) => [k, `${raw ? esc(val) + unit : num(val)}${extra}`]),
-    ['Length', x.duration_s == null ? '' : `${lengthLabel(x)}${b.median_duration_s != null ? ` <small>usual ${mmss(b.median_duration_s)}</small>` : ''}`],
-    ['Shots', x.shots == null ? '' : `${x.shots} <small>${x.avg_shot_s}\u00a0s avg</small>`], ...(x.wpm != null ? [['Pace', `${esc(x.wpm)}\u00a0<small>wpm</small>`]] : [])]
-    .filter(([, value]) => value !== '').map(([k, x]) => `<div><dt>${k}</dt><dd>${x}</dd></div>`).join('');
+  const stats = [
+    [x.view_label === 'plays' ? 'Plays' : 'Views', observedCount(x)],
+    ...['Likes', 'Comments', 'Shares', 'Saves'].map((label) => [label, observedCount(x, label.toLowerCase())]),
+    ['Avg per day', x.views_per_day ?? x.plays_per_day], ['Followers', x.followers == null ? '' : num(x.followers)],
+    ['Length', lengthLabel(x)], ['Shots', x.shots == null ? '' : `${x.shots} <small>${x.avg_shot_s} s avg</small>`],
+    ['Pace', x.wpm == null ? '' : `${x.wpm} <small>wpm</small>`],
+  ].filter(([, value]) => value != null && value !== '').map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
   const beats = a.structure || [];
   const hookTimes = frameEvidence(v, 'hook') ?? Array(6).fill(null);
   const cut = new Set((shotEvidence(v).cuts ?? []).filter((c) => c > 0).map((c) => hookTimes.findIndex((t) => t != null && t >= c)).filter((i) => i >= 0));
@@ -317,23 +277,21 @@ function videoCard(v, a, dir, frame, board, pos) {
 <p class="verdict">${m != null ? `<b>${mx(v)}</b><span>their usual ${x.view_label} (${num(b.median_views)})</span>` : b.median_views != null ? `<b>${num(b.median_views)}</b><span>usual ${b.view_metric ?? x.view_label} · no target multiple</span>` : '<b class="none">No usual to compare</b>'}</p></header>
 ${frame ? `<figure class="hook"><div class="strip" role="img" aria-label="Video ${pos ? pos.i + 1 : 1}, opening frames${hookTimes[0] != null ? ` at ${hookTimes.join(', ')} seconds` : ''}">${strip}</div>${cut.size ? `<figcaption class="note">Marked: first sampled frame after a cut.</figcaption>` : ''}</figure>` : ''}
 <div class="cols">
-<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v)}${x.engagement_counts && x.engagement_counts < 4 ? ' * Some counts not reported.' : ''}</p>
-${b.posts_per_week != null ? `<p class="base">They post about ${b.posts_per_week === 1 ? 'once' : `${esc(b.posts_per_week)} times`} a week.</p>` : ''}${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}
+<div class="side"><dl class="stats">${stats}</dl><p class="base">${vsNormal(v)}</p>
+${x.sound ? `<p class="meta2"><span class="k">Sound</span>${esc(x.sound)}</p>` : ''}${x.hashtags.length ? `<p class="meta2"><span class="k">Hashtags</span>${esc(x.hashtags.join(' '))}</p>` : ''}
 ${v.promo_signals?.length ? `<p class="flag">Caption has a link or disclosure tag (check before calling it paid): ${esc(v.promo_signals.join(', '))}</p>` : ''}</div>
 <div class="read">
-<p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : x.shots == null ? '–' : 'none'}</b></span>${x.first_word_s != null ? `<span>First word <b>${secs(x.first_word_s)}</b></span><span>Words in first 3 s <b>${x.words_first_3s}</b></span>` : '<span>No timed speech</span>'}</p>
+<p class="speed"><span>First cut <b>${x.first_cut_s != null ? secs(x.first_cut_s) : x.shots == null ? '–' : 'none'}</b></span></p>
 ${v.transcript_note ? `<p class="note">${esc(v.transcript_note)}</p>` : ''}
 ${x.wpm != null && v.transcript_source === 'platform captions' ? '<p class="note">Speech pace is estimated from caption cue timing.</p>' : ''}
 ${s.approximate_counts?.length ? `<p class="note">Rounded public counts for ${esc(s.approximate_counts.map((field) => field === 'views' ? x.view_label : field).join(', '))}.</p>` : ''}
-${s.unreadable_counts?.length ? `<p class="note">The public page returned an unfamiliar count format for ${esc(s.unreadable_counts.join(', '))}.</p>` : ''}
 ${h.text_on_screen ? `<p class="onscreen"><span class="k">On screen</span>${esc(h.text_on_screen)}</p>` : ''}
 ${a.steal?.length && board ? `<section class="steal"><h3>What to take</h3>${list(a.steal, 'ol')}</section>` : ''}
 ${rows ? `<h3>The opening</h3><dl class="hookrows">${rows}</dl>` : ''}
 <section><h3>Storytelling structure</h3>${timeline(v, beats)}<ol class="beats">${beats.map((b, i) => `<li><span class="n">${i + 1}</span><span class="t">${esc(b.t)}</span><span>${figures(esc(curly(b.beat)))}</span></li>`).join('')}</ol></section>
 <div class="tfi"><section><h3>Topic</h3>${prose(a.topic)}</section><section><h3>Format</h3>${prose(a.format)}</section><section><h3>Idea</h3>${prose(a.idea)}</section></div>
 <section><h3>Layout</h3>${prose(a.layout)}</section>
-${b.outliers?.length ? `<section><h3>Their other hits in the comparison set</h3><ol class="hits">${b.outliers.map((o) => `<li><b>${esc(fx(o.multiple))}</b><span>${ext(o.url, esc(o.title || 'Untitled post'))}<small>${num(o.views)} ${b.view_metric ?? x.view_label}${o.date ? ` · ${day(o.date)}` : ''}</small></span></li>`).join('')}</ol></section>` : ''}
-${v.transcript?.length ? `<details><summary>Full transcript (${esc(v.transcript_source)})</summary><p class="tx">${v.transcript.map((l) => `${numberFrom('transcript[].start', l.start, 'time') != null ? `<i>${mmss(l.start)}</i>` : ''} ${esc(l.text)}`).join(' ')}</p></details>` : ''}
+${v.transcript?.length ? `<details><summary>Full transcript (${esc(v.transcript_source)})</summary><p class="tx">${v.transcript.map((l) => `${numberFrom(l.start, 'time') != null ? `<i>${mmss(l.start)}</i>` : ''} ${esc(l.text)}`).join(' ')}</p></details>` : ''}
 ${sheet ? `<details><summary>Contact sheet${sheetTimes && x.shots != null ? `: ${sheetTimes.length} frames for ${x.shots} shots` : ''}</summary>${sheetTimes ? `<p class="tx">Left to right, row by row at ${sheetTimes.map((time) => time + ' s').join(', ')}${missingShots ? `. ${plural(missingShots, 'shot has', 'shots have')} no sampled frame.` : ''}</p>` : ''}<figure>${sheet}</figure></details>` : ''}
 </div></div>
 ${pos ? `<nav class="pn" aria-label="Next and previous video">${pos.prev ? `<a href="#${at(pos.prev)}"><small>Previous</small>${pos.label(pos.prev)}</a>` : '<span></span>'}${pos.next ? `<a class="next" href="#${at(pos.next)}"><small>Next</small>${pos.label(pos.next)}${mult(pos.next) != null ? ` · ${mx(pos.next)}` : ''}</a>` : '<a class="next" href="#overview"><small>Done</small>Back to all videos</a>'}</nav>` : ''}
@@ -353,10 +311,10 @@ export function scale(ms) {
 function board(vids, an, hooks, label) {
   const facts = (v) => {
     const x = metrics(v);
-    return [viewSummary(x), ago(x.age_days), eng(x) && eng(x) + ' engagement', lengthLabel(x)].filter(Boolean).join(' · ');
+    return [viewSummary(x), ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
-  if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">None of these videos has a usual to compare with, so they are not ranked.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}${HOWTO}</section>`;
+  if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">None of these videos has a usual to compare with, so they are not ranked.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}</section>`;
   // Log scale: one 50× outlier would otherwise flatten every other bar to a sliver.
   const { x: X, ticks: all } = scale(vids.map(mult).filter((m) => m != null)), one = X(1);
   const rows = vids.map((v) => { const m = mult(v), a = an.videos[v.id];
@@ -373,7 +331,7 @@ function board(vids, an, hooks, label) {
   const head = `<div class="bhead" aria-hidden="true"><span>Video</span><span>Opening line</span><span class="axis">${ticks}</span><span>vs usual</span></div>`;
   // Past 15 videos, the top 10 and bottom 5 stay in view and the middle folds away.
   const list = vids.length > 17 ? `<ol>${rows.slice(0, 10).join('')}</ol><details class="more"><summary>Show the middle ${vids.length - 15}</summary><ol start="11">${rows.slice(10, -5).join('')}</ol></details><ol start="${vids.length - 4}">${rows.slice(-5).join('')}</ol>` : `<ol>${rows.join('')}</ol>`;
-  return `<section class="board" id="overview">${hd(an.headlines, 'board', 'Public counts against each creator’s usual')}<p class="note">1× is ${whose} usual count: the middle of their eligible comparison posts. Bars right of it got more, grey bars left of it fewer; the shaded band (±10%) is too close to call. Log scale.${groups.size > 1 ? ' Ranks are within each creator and comparison source.' : ''}${vids.some((v) => vids.some((w) => creatorLabel(v) && creatorLabel(w) === creatorLabel(v) && comparisonEvidence(w).median_views != null && comparisonEvidence(v).median_views != null && comparisonEvidence(w).median_views !== comparisonEvidence(v).median_views)) ? ' Each video’s usual leaves that video out, so it can differ a little between videos.' : ''}${vids.some((v) => metrics(v).engagement_counts % 4) ? ' * Some counts not reported.' : ''}</p><div class="rows" style="--b0:${pct(X(0.9))};--b1:${pct(X(BEAT))};--one:${pct(one)}">${head}${list}</div>${LIMITS}${HOWTO}</section>`;
+  return `<section class="board" id="overview">${hd(an.headlines, 'board', 'Public counts against each creator’s usual')}<p class="note">1× is ${whose} usual count: the middle of their eligible comparison posts. Bars right of it got more, grey bars left of it fewer. Log scale.${groups.size > 1 ? ' Ranks are within each creator and comparison source.' : ''}${vids.some((v) => vids.some((w) => creatorLabel(v) && creatorLabel(w) === creatorLabel(v) && comparisonEvidence(w).median_views != null && comparisonEvidence(v).median_views != null && comparisonEvidence(w).median_views !== comparisonEvidence(v).median_views)) ? ' Each video’s usual leaves that video out, so it can differ a little between videos.' : ''}</p><div class="rows" style="--one:${pct(one)}">${head}${list}</div>${LIMITS}</section>`;
 }
 
 // One stylesheet serves every report shape; each report keeps only the rules whose classes it uses.
@@ -426,7 +384,7 @@ main.wrap{padding-top:clamp(36px,5vw,64px);padding-bottom:80px}
 @media (hover:hover){.board a:hover{background:var(--panel)}tbody tr:hover,tbody tr:hover th{background:var(--panel)}summary:hover{color:var(--ink)}}
 .thumb,.refs i,.pn i{grid-row:1/3;width:44px;aspect-ratio:9/16;border-radius:5px;background:var(--panel) 0 0/600% 100% no-repeat}
 .who{min-width:0}.who b{display:block;font-size:.85rem;font-weight:500;color:var(--mute)}
-.bar{position:relative;height:12px;background:linear-gradient(var(--line),var(--line)) 0 50%/100% 1px no-repeat,linear-gradient(90deg,transparent var(--b0),var(--tint) var(--b0) var(--b1),transparent var(--b1))}.bar i{position:absolute;top:0;bottom:0;min-width:2px;background:var(--ink);border-radius:0 3px 3px 0}.bar i.below{background:var(--mute);border-radius:3px 0 0 3px}
+.bar{position:relative;height:12px;background:linear-gradient(var(--line),var(--line)) 0 50%/100% 1px no-repeat}.bar i{position:absolute;top:0;bottom:0;min-width:2px;background:var(--ink);border-radius:0 3px 3px 0}.bar i.below{background:var(--mute);border-radius:3px 0 0 3px}
 .bar::after{content:"";position:absolute;top:-6px;bottom:-6px;left:var(--one);width:2px;margin-left:-1px;background:var(--ink)}
 .x:not(.none)::after{content:" of usual";font-size:0}.x{text-align:right;white-space:nowrap;font-size:1.35rem;font-weight:700;letter-spacing:-.02em;line-height:1}.sub{grid-column:2/-1}
 .batch{margin:clamp(48px,7vw,80px) 0 0}
@@ -499,33 +457,17 @@ a,summary{touch-action:manipulation}
 
 // Side by side: one row per video, the numbers a poster compares.
 function numbers(vids, label, hl, an) {
-  const pc = (value, estimated) => value == null ? '' : approx(value.toFixed(3), estimated);
-  const cols = [...(vids.some((v) => mult(v) != null) ? [['vs usual', (x) => (x.multiple != null ? fx(x.multiple) : '')], ['Usual count', (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + (x.baseline.view_metric ?? x.view_label)]] : []), ['Public count', viewSummary], ['Avg per day', (x) => approx(x.views_per_day ?? x.plays_per_day, x.observations.views?.approximate)],
-    ['Engagement (%)', (x) => (x.engagement_pct == null ? '' : approx(x.engagement_pct.toFixed(2), Object.values(x.estimated).some(Boolean)) + (x.engagement_counts < 4 ? '*' : ''))], ['Shares (%)', (x) => pc(x.share_pct, x.estimated.shares)], ['Saves (%)', (x) => pc(x.save_pct, x.estimated.saves)],
-    ['Length', (x) => (x.duration_s != null ? mmss(x.duration_s) : '')], ['Avg shot (s)', (x) => x.avg_shot_s?.toFixed(1) ?? ''],
-    ['First cut (s)', (x) => (x.first_cut_s != null ? x.first_cut_s.toFixed(1) : x.shots == null ? '' : 'none')], ['Words 0–\u20603\u00a0s', (x) => x.words_first_3s ?? ''], ['wpm', (x) => x.wpm ?? '']];
-  return `<section class="numbers" id="numbers">${hd(hl, 'numbers', 'By the numbers')}<p class="note">Rates divide by the available views or plays. A tilde marks an estimate. Engagement adds likes, comments, shares and saves (* when some were not reported). First cut is the first detected scene change. A visual change can trigger the detector. – means not reported, or no transcript.</p><div class="scroll" tabindex="0" role="region" aria-label="By the numbers table"><table><caption class="sr">Every video’s numbers</caption><thead><tr><th>Video</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${vids.map((v) => { const x = metrics(v);
+  const cols = [['vs usual', (x) => x.multiple == null ? '' : fx(x.multiple)],
+    ['Usual count', (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + x.baseline.view_metric],
+    ['Public count', viewSummary], ['Likes', (x) => observedCount(x, 'likes')], ['Comments', (x) => observedCount(x, 'comments')],
+    ['Avg per day', (x) => x.views_per_day ?? x.plays_per_day], ['Length', lengthLabel], ['Avg shot (s)', (x) => x.avg_shot_s],
+    ['First cut (s)', (x) => x.first_cut_s == null && x.shots != null ? 'none' : x.first_cut_s], ['wpm', (x) => x.wpm]];
+  return `<section class="numbers" id="numbers">${hd(hl, 'numbers', 'By the numbers')}<p class="note">A tilde marks a rounded public count. First cut is the first detected scene change.</p><div class="scroll" tabindex="0" role="region" aria-label="By the numbers table"><table><caption class="sr">Every video’s numbers</caption><thead><tr><th>Video</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${vids.map((v) => { const x = metrics(v);
     // The rank alone means nothing three columns later, so each row carries its thumbnail and opening line.
-    return `<tr><th scope="row"><a href="#${at(v)}"><b>${label(v)}</b><span class="ol">${opener(an.videos[v.id], 40)}</span></a></th>${cols.map(([, f]) => `<td>${esc(f(x, v)) || '–'}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></section>`;
-}
-
-// Medians for videos at 1.5x their creator's median or more against the rest. Needs 2+ in each group.
-function winners(vids, hl) {
-  const xs = vids.map((v) => metrics(v)).filter((x) => x.multiple != null), hi = xs.filter((x) => x.multiple >= 1.5), lo = xs.filter((x) => x.multiple < 1.5);
-  if (hi.length < 2 || lo.length < 2) return '';
-  const rows = [['Length', 'duration_s', mmss], ['Average shot', 'avg_shot_s', (y) => `${y.toFixed(1)}\u00a0s`], ['First cut', 'first_cut_s', secs], ['Words in first 3 s', 'words_first_3s', (y) => String(Math.round(y))],
-    ['Words per minute', 'wpm', (y) => String(Math.round(y))], ['Engagement', 'engagement_pct', (y) => `${y.toFixed(2)}%`], ['Share rate', 'share_pct', (y) => `${y.toFixed(2)}%`], ['Save rate', 'save_pct', (y) => `${y.toFixed(2)}%`]]
-    .map(([k, key, f]) => { const g = (xs) => xs.filter((x) => key !== 'engagement_pct' || x.engagement_counts === 4).map((x) => x[key]).filter((y) => y != null), A = g(hi), B = g(lo), a = med(A), b = med(B);
-      // Engagement uses only videos with all four counts; its group sizes are shown when that leaves fewer.
-      return A.length < 2 || B.length < 2 || f(a) === f(b) || Math.abs(a - b) < 0.1 * Math.max(Math.abs(a), Math.abs(b)) ? '' : `<tr><th scope="row">${k}${A.length < hi.length || B.length < lo.length ? ` <small>${A.length} vs ${B.length}</small>` : ''}</th><td>${esc(f(a))}</td><td>${esc(f(b))}</td></tr>`; }).join('');
-  return `<section class="winners" id="winners">${hd(hl, 'winners', 'What the winners do differently')}<p class="note">The middle value for the ${hi.length} videos at 1.5× their usual or more, against the other ${lo.length}. Measures that differ by under 10% are left out. Seen in these videos only: something to test, not proof.</p>${rows ? `<div class="scroll" tabindex="0" role="region" aria-label="Winners table"><table><caption class="sr">Winners against the rest</caption><thead><tr><th><span class="sr">Measure</span></th><th>Winners</th><th>The rest</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p>No measure differs by 10% or more with at least 2 videos reporting it on each side.</p>'}</section>`;
+    return `<tr><th scope="row"><a href="#${at(v)}"><b>${label(v)}</b><span class="ol">${opener(an.videos[v.id], 40)}</span></a></th>${cols.map(([, f]) => `<td>${esc(f(x))}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div></section>`;
 }
 
 const LIMITS = '<p class="note">Public counts only: it can’t see how long people watched or where they came from, and paid promotion can inflate views.</p>';
-const HOWTO = `<details class="howto"><summary>New here? How to read this report</summary><ul>
-<li><b>Shares and saves</b> are the best sign people passed a video on or kept it.</li>
-<li><b>First cut</b> and <b>words in the first 3 s</b> show how fast the opening moves.</li></ul></details>`;
-
 export function load(dir) {
   dir = fs.realpathSync(dir);
   const an = JSON.parse(readInside(dir, 'analysis.json'));
@@ -549,20 +491,22 @@ export function load(dir) {
   return { dir, an, vids, failures };
 }
 
-const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'views', 'plays', 'count_source', 'age_days', 'views_per_day', 'plays_per_day', 'followers', 'views_per_follower', 'engagement_pct', 'engagement_counts', 'like_pct', 'comment_pct', 'share_pct', 'save_pct',
-  'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'first_word_s', 'words_first_3s', 'wpm', 'sound', 'hashtags', 'opening_line', 'opening_source', 'approximate_counts', 'unreadable_counts', 'estimated_metrics', 'status', 'failure_reason'];
+const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'views', 'plays', 'count_source',
+  'likes', 'comments', 'shares', 'saves', 'age_days', 'views_per_day', 'plays_per_day', 'followers', 'like_pct', 'comment_pct',
+  'share_pct', 'save_pct', 'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'wpm', 'sound', 'hashtags', 'opening_line',
+  'opening_source', 'approximate_counts', 'estimated_metrics', 'status', 'failure_reason'];
 // Text from the platform could start with = + - @ and run as a spreadsheet formula; a leading ' keeps it text.
 const cell = (x) => { let t = x == null ? '' : String(x); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 export function csv(dir, { an, vids, failures = [] } = load(dir)) {
   const { vids: sorted, ranks } = rankedVideos(vids);
   const rows = sorted.map((v) => { const x = metrics(v), h = an.videos[v.id]?.hook || {};
-    return { ...x, status: 'ok', count_source: v.stats?.views_source, estimated_metrics: [
-      ...Object.keys(x.estimated).map((field) => [field, field.replace(/s$/, '') + '_pct'])
-        .filter(([field, metric]) => x.estimated[field] && x[metric] != null).map(([, metric]) => metric),
-      ...(x.observations.views?.approximate ? ['views_per_day', 'plays_per_day', 'views_per_follower'].filter((key) => x[key] != null) : []),
-      ...(x.engagement_pct != null && Object.values(x.estimated).some(Boolean) ? ['engagement_pct'] : []),
-      ...(x.wpm != null && !v.transcript_words ? ['wpm'] : []),
-    ].join(' '), id: v.id, rank: ranks.get(v.id) ?? '', creator: v.uploader, creator_handle: v.creator_handle, url: v.url, upload_date: uploadDate(v.upload_date), approximate_counts: v.stats?.approximate_counts?.join(' '), unreadable_counts: v.stats?.unreadable_counts?.join(' '), hashtags: x.hashtags.join(' '), opening_line: h.spoken || h.text_on_screen || h.visual || '', opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' }; });
+    const counts = Object.fromEntries(['likes', 'comments', 'shares', 'saves'].map((key) => [key, x.observations[key]?.value]));
+    return { ...x, ...counts, status: 'ok', count_source: v.stats?.views_source,
+      estimated_metrics: x.wpm != null && !v.transcript_words ? 'wpm' : '',
+      id: v.id, rank: ranks.get(v.id), creator: v.uploader, creator_handle: v.creator_handle, url: v.url,
+      upload_date: uploadDate(v.upload_date), approximate_counts: v.stats?.approximate_counts?.join(' '), hashtags: x.hashtags.join(' '),
+      opening_line: h.spoken || h.text_on_screen || h.visual, opening_source: h.spoken ? 'spoken' : h.text_on_screen ? 'on screen' : h.visual ? 'visual' : '' };
+  });
   rows.push(...failures.map((result) => ({ id: result.id, url: result.url, status: result.status,
     failure_reason: result.reason ?? 'Fetch was interrupted before completion.' })));
   return '\uFEFF' + [CSV_COLS.join(','), ...rows.map((r) => CSV_COLS.map((k) => cell(r[k])).join(','))].join('\n') + '\n';
@@ -655,11 +599,11 @@ ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns]
   const opening = ends.length ? `<section class="openers" id="openers"><h2>Best and worst openings</h2><p class="note">The first lines of the 5 best and 3 worst performers that have one. Spoken words are quoted; on-screen words are labelled.</p><ol>${ends.map(([v, h]) => `<li><b>${mx(v)}</b><span>${say(h)} <a href="#${at(v)}">${label(v)}</a></span></li>`).join('')}</ol></section>` : '';
   const title = esc(curly(times(an.title || 'Video analysis')));
   // The answer before the reasoning: the best video against its creator's usual, computed from video.json, never written by the agent.
-  const top = vids[0], rated = vids.filter((v) => mult(v) != null), beat = rated.filter((v) => mult(v) > BEAT).length, unrated = vids.length - rated.length;
+  const top = vids[0], rated = vids.filter((v) => mult(v) != null);
   const low = rated.length > 1 && rated.at(-1), pic = (v) => (hooks.has(v.id) ? `<i class="thumb ${hooks.get(v.id)}"></i>` : '');
   // "Best" only when one beat its usual by over 10%; with one measured video there is nothing to rank it against, so the kicker says that.
-  const kick = !many ? '' : rated.length > 1 ? `${beat ? 'Best' : 'Highest'} of ${plural(rated.length, 'video')}` : `The only one of ${vids.length} with a usual to compare`;
-  const lead = groupCount === 1 ? `<div class="lead"><a class="lt${hooks.has(top.id) ? '' : ' nf'}" href="#${at(top)}">${pic(top)}<span>${kick ? `<span class="k">${kick}</span>` : ''}<b class="lx">${mx(top)}</b><span class="k">${esc(creatorLabel(top) || 'The creator')}’s usual ${viewLabel(top)}</span><span class="lq">${opener(an.videos[top.id])}</span><span class="k">${[viewSummary(metrics(top)), ago(metrics(top).age_days)].filter(Boolean).join(', ')}. Usual: ${num(comparisonEvidence(top).median_views)}.</span></span></a>${low ? `<a class="low${hooks.has(low.id) ? '' : ' nf'}" href="#${at(low)}">${pic(low)}<span><span class="k">Lowest of the ${rated.length} ${unrated ? 'with a usual' : 'picked'}; ${beat || 'none'} beat their usual by over\u00a010%${unrated ? `, ${unrated} had no usual to compare` : ''}</span><b>${mx(low)}</b>${who(low)} ${opener(an.videos[low.id], 48)}</span></a>` : ''}</div>` : '';
+  const kick = !many ? '' : rated.length > 1 ? `Highest of ${plural(rated.length, 'video')}` : `The only one of ${vids.length} with a usual to compare`;
+  const lead = groupCount === 1 ? `<div class="lead"><a class="lt${hooks.has(top.id) ? '' : ' nf'}" href="#${at(top)}">${pic(top)}<span>${kick ? `<span class="k">${kick}</span>` : ''}<b class="lx">${mx(top)}</b><span class="k">${esc(creatorLabel(top) || 'The creator')}’s usual ${viewLabel(top)}</span><span class="lq">${opener(an.videos[top.id])}</span><span class="k">${[viewSummary(metrics(top)), ago(metrics(top).age_days)].filter(Boolean).join(', ')}. Usual: ${num(comparisonEvidence(top).median_views)}.</span></span></a>${low ? `<a class="low${hooks.has(low.id) ? '' : ' nf'}" href="#${at(low)}">${pic(low)}<span><span class="k">Lowest of the ${rated.length} with a usual</span><b>${mx(low)}</b>${who(low)} ${opener(an.videos[low.id], 48)}</span></a>` : ''}</div>` : '';
   const pos = (i) => many && { i, n: vids.length, prev: vids[i - 1], next: vids[i + 1], label: tag };
   // Nobody reads 38 deep dives: past 15, the 5 best and 3 lowest measured videos get full cards, the rest a short entry, in page order.
   const pool = rated.length ? rated : vids, full = new Set(vids.length > 15 ? [...pool.slice(0, 5), ...pool.slice(-3)] : vids), parts = [];
@@ -668,8 +612,8 @@ ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns]
   const body = `<a class="skip" href="#main">Skip to the report</a>
 <header class="mast"><div class="wrap"><div class="bar-top">${out(REPO, `${MDEF}<span>moultonpoint</span>`).replace('<a ', '<a class="brand" ')}<span class="tool">${out(REPO, 'analyze')}, a free skill</span></div>
 <div${lead ? ' class="hero"' : ''}><h1>${title}</h1>${lead}${an.tldr?.length ? `<ul class="tldr">${an.tldr.map((t) => `<li>${figures(esc(curly(t)))}</li>`).join('')}</ul>` : ''}<p class="meta">${[day(an.date), take && '<a href="#sheet">What to take (prints alone)</a>', `${vids.length} video${many ? 's' : ''}`, creators.length <= 3 ? esc(creators.join(', ')) : `${creators.length} creators`].filter(Boolean).join(' · ')}</p></div></div></header>
-${many ? `<nav class="jump" aria-label="Report sections"><div class="wrap">${out(REPO, MU).replace('<a ', '<a class="jm" aria-label="moultonpoint/skills" ')}${[take && ['take', 'Take'], ['overview', 'Board'], b && ['batch', 'Patterns'], groupCount === 1 && winners(vids) && ['winners', 'Winners'], ['numbers', 'Numbers'], opening && ['openers', 'Openings'], ['videos', `Videos (${vids.length})`]].filter(Boolean).map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</div></nav>` : ''}
-<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? (groupCount === 1 ? winners(vids, an.headlines) : '') + numbers(vids, label, an.headlines, an) : ''}${opening}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS + HOWTO}</main>
+${many ? `<nav class="jump" aria-label="Report sections"><div class="wrap">${out(REPO, MU).replace('<a ', '<a class="jm" aria-label="moultonpoint/skills" ')}${[take && ['take', 'Take'], ['overview', 'Board'], b && ['batch', 'Patterns'], ['numbers', 'Numbers'], opening && ['openers', 'Openings'], ['videos', `Videos (${vids.length})`]].filter(Boolean).map(([id, t]) => `<a href="#${id}">${t}</a>`).join('')}</div></nav>` : ''}
+<main class="wrap" id="main">${incompleteBatch(loaded.failures)}${take}${many ? board(vids, an, hooks, label) : ''}${batch}${many ? numbers(vids, label, an.headlines, an) : ''}${opening}<section id="videos" aria-labelledby="videos-h"><h2 id="videos-h" class="sr">Videos</h2>${cards}</section>${many ? '' : LIMITS}</main>
 <footer class="sign"><div class="wrap">${MU}<p><b>Made with moultonpoint/skills.</b> Free, local, MIT licensed: run ${out(REPO, 'analyze')} on your own links.</p>
 <nav>${out('https://www.youtube.com/@moultonpoint', 'YouTube')}${out('https://www.tiktok.com/@moultonpoint', 'TikTok')}${out('https://x.com/moultonpoint', 'X')}${out(REPO, 'GitHub')}</nav></div></footer>`;
   const used = classes(body);
