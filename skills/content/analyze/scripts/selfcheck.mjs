@@ -1061,6 +1061,7 @@ regression('N4 only recorded capture dates supply age and per-day rates', () => 
   const rows = tableRows({ dir, vids: [video], an });
   assert.equal(rows['1'].age_days, '');
   assert.equal(rows['1'].views_per_day, '');
+  assert.match(perVideoNumber('It got 1,234,567 views a day.', video).join(), /no supporting number/);
   assert.match(check({ ...an, date: '999 million likes' }, [video]).join(), /valid calendar date/);
   for (const [captured, expected] of [['2026-10-01', 0], ['2026-09-30', null]]) {
     const values = metrics({ ...video, fetched_at: captured });

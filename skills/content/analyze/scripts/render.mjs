@@ -226,7 +226,7 @@ const ago = (d) => (d == null ? '' : `${d < 60 ? plural(d, 'day') : plural(Math.
 const GR = new Intl.Segmenter('en', { granularity: 'grapheme' });
 export const cut = (t, max = Infinity) => { const c = [...GR.segment(t)].map((g) => g.segment); if (c.length <= max) return t; const s = c.slice(0, max - 1).join(''), w = s.replace(/\s+\S*$/, ''); return (w.length > s.length * 0.6 ? w : s).trimEnd() + '…'; };
 // Engagement as shown: a * when the platform reported fewer than the four counts it adds up.
-const eng = (x) => (x.engagement_pct == null ? null : `${x.engagement_pct}%${x.engagement_counts < 4 ? '*' : ''}`);
+const eng = (x) => (x.engagement_pct == null ? null : `${approx(x.engagement_pct, Object.values(x.estimated).some(Boolean))}%${x.engagement_counts < 4 ? '*' : ''}`);
 
 // These measurements are shared by the report, board, CSV and analysis guard.
 export function metrics(v) {
@@ -334,7 +334,7 @@ ${rows ? `<h3>The opening</h3><dl class="hookrows">${rows}</dl>` : ''}
 <section><h3>Layout</h3>${prose(a.layout)}</section>
 ${b.outliers?.length ? `<section><h3>Their other hits in the comparison set</h3><ol class="hits">${b.outliers.map((o) => `<li><b>${esc(fx(o.multiple))}</b><span>${ext(o.url, esc(o.title || 'Untitled post'))}<small>${num(o.views)} ${b.view_metric ?? x.view_label}${o.date ? ` · ${day(o.date)}` : ''}</small></span></li>`).join('')}</ol></section>` : ''}
 ${v.transcript?.length ? `<details><summary>Full transcript (${esc(v.transcript_source)})</summary><p class="tx">${v.transcript.map((l) => `${numberFrom('transcript[].start', l.start, 'time') != null ? `<i>${mmss(l.start)}</i>` : ''} ${esc(l.text)}`).join(' ')}</p></details>` : ''}
-${sheet ? `<details><summary>Contact sheet${sheetTimes && x.shots != null ? `: ${sheetTimes.length} frames for ${x.shots} shots` : ''}</summary>${sheetTimes ? `<p class="tx">Left to right at ${sheetTimes.map((time) => time + ' s').join(', ')}${missingShots ? `. ${plural(missingShots, 'shot has', 'shots have')} no sampled frame.` : ''}</p>` : ''}<figure>${sheet}</figure></details>` : ''}
+${sheet ? `<details><summary>Contact sheet${sheetTimes && x.shots != null ? `: ${sheetTimes.length} frames for ${x.shots} shots` : ''}</summary>${sheetTimes ? `<p class="tx">Left to right, row by row at ${sheetTimes.map((time) => time + ' s').join(', ')}${missingShots ? `. ${plural(missingShots, 'shot has', 'shots have')} no sampled frame.` : ''}</p>` : ''}<figure>${sheet}</figure></details>` : ''}
 </div></div>
 ${pos ? `<nav class="pn" aria-label="Next and previous video">${pos.prev ? `<a href="#${at(pos.prev)}"><small>Previous</small>${pos.label(pos.prev)}</a>` : '<span></span>'}${pos.next ? `<a class="next" href="#${at(pos.next)}"><small>Next</small>${pos.label(pos.next)}${mult(pos.next) != null ? ` · ${mx(pos.next)}` : ''}</a>` : '<a class="next" href="#overview"><small>Done</small>Back to all videos</a>'}</nav>` : ''}
 </article>`;
@@ -500,7 +500,7 @@ a,summary{touch-action:manipulation}
 // Side by side: one row per video, the numbers a poster compares.
 function numbers(vids, label, hl, an) {
   const pc = (value, estimated) => value == null ? '' : approx(value.toFixed(3), estimated);
-  const cols = [...(vids.some((v) => mult(v) != null) ? [['vs usual', (x) => (x.multiple != null ? fx(x.multiple) : '')], ['Usual count', (x) => num(x.baseline.median_views)]] : []), ['Public count', viewSummary], ['Avg per day', (x) => approx(x.views_per_day ?? x.plays_per_day, x.observations.views?.approximate)],
+  const cols = [...(vids.some((v) => mult(v) != null) ? [['vs usual', (x) => (x.multiple != null ? fx(x.multiple) : '')], ['Usual count', (x) => x.baseline.median_views == null ? '' : num(x.baseline.median_views) + ' ' + (x.baseline.view_metric ?? x.view_label)]] : []), ['Public count', viewSummary], ['Avg per day', (x) => approx(x.views_per_day ?? x.plays_per_day, x.observations.views?.approximate)],
     ['Engagement (%)', (x) => (x.engagement_pct == null ? '' : approx(x.engagement_pct.toFixed(2), Object.values(x.estimated).some(Boolean)) + (x.engagement_counts < 4 ? '*' : ''))], ['Shares (%)', (x) => pc(x.share_pct, x.estimated.shares)], ['Saves (%)', (x) => pc(x.save_pct, x.estimated.saves)],
     ['Length', (x) => (x.duration_s != null ? mmss(x.duration_s) : '')], ['Avg shot (s)', (x) => x.avg_shot_s?.toFixed(1) ?? ''],
     ['First cut (s)', (x) => (x.first_cut_s != null ? x.first_cut_s.toFixed(1) : x.shots == null ? '' : 'none')], ['Words 0–\u20603\u00a0s', (x) => x.words_first_3s ?? ''], ['wpm', (x) => x.wpm ?? '']];

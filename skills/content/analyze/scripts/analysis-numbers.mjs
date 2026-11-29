@@ -48,8 +48,8 @@ function field(before, after, clock) {
       ['caption_time', /(?:caption|cue|transcript).*(?:time|end|start)/i], ['speech_span', /speech (?:span|duration)/i],
     ].find(([, re]) => re.test(before.slice(-75)))?.[0] ?? 'duration_s';
   }
-  if (/^\s*views per day\b/i.test(after)) return 'views_per_day';
-  if (/^\s*plays per day\b/i.test(after)) return 'plays_per_day';
+  if (/^\s*(?:daily views|views (?:per|a|each) day)\b/i.test(after)) return 'views_per_day';
+  if (/^\s*(?:daily plays|plays (?:per|a|each) day)\b/i.test(after)) return 'plays_per_day';
   if (/^\s*views per (?:follower|subscriber)\b/i.test(after)) return 'views_per_follower';
   if (/^\s*days?\b/i.test(after)) return 'age_days';
   if (/^\s*(?:usual|median)\s+(?:views|plays)\b/i.test(after)
