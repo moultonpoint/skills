@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// node render.mjs <outDir>  ->  <outDir>/report.html (self-contained: images inlined)
-// Reads <outDir>/analysis.json (written by the agent, shape in ../SKILL.md) and each <outDir>/<id>/video.json (from fetch.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { calendarDate, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
@@ -480,8 +478,6 @@ export function csv(dir, { an, vids, failures = [] } = load(dir)) {
   return '\uFEFF' + [CSV_COLS.join(','), ...rows.map((r) => CSV_COLS.map((k) => cell(r[k])).join(','))].join('\n') + '\n';
 }
 
-// The one-page sheet's parts: what to do, the best openings, what to test. vids sorted best first.
-// The report's take box shows them at the top; cheatsheet.html prints them on their own.
 function sheetParts(an, vids, groupCount, h = 'h2') {
   const b = vids.length > 1 ? an.batch || {} : {};
   // No batch advice (or one video): the first takeaway from each of the best videos stands in.
@@ -498,7 +494,8 @@ function sheetParts(an, vids, groupCount, h = 'h2') {
 
 // One printable page to keep beside the camera: what to do, the openings that worked, what to test.
 export function cheatsheet(dir, { an, vids, failures } = load(dir)) {
-  const ordered = rankedVideos(vids);
+  const { vids: ordered, groupCount } = rankedVideos(vids);
+  const { moves, rest } = sheetParts(an, ordered, groupCount);
   const title = esc(curly(times(an.title || 'Video analysis')));
   const css = `${font}
 :root{--b:var(--background,#F1EFE8);--f:var(--foreground,#15171C);--m:var(--muted-foreground,#55565B);--l:var(--border,#D9D6CC);--c:var(--card,#fff)}
@@ -516,7 +513,7 @@ h2{font-size:.8125rem;font-weight:600;margin:26px 0 8px}
   const body = `<main class="page">
 <div class="top"><b>${M}moultonpoint</b><span>One-page sheet · print or screenshot it</span></div>
 <h1>${title}</h1><p class="date">${[day(an.date), plural(vids.length, 'video')].filter(Boolean).join(' · ')}</p>
-${(({ moves, rest }) => `${moves ? `<h2>Do this next</h2>${moves}` : ''}${rest}`)(sheetParts(an, ordered.vids, ordered.groupCount))}
+${moves ? `<h2>Do this next</h2>${moves}` : ''}${rest}
 ${incompleteBatch(failures)}
 <p class="foot">Made with ${REPO.replace('https://', '')}</p>
 </main>`;

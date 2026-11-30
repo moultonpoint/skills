@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// node fetch.mjs <outDir> <url> [url...] [options]; see ../SKILL.md
-// Per video, writes <outDir>/<id>/: video.json (stats, transcript, shot cuts), hook.jpg (first 3 s), sheet.jpg (whole video).
-// The mp4 is only needed for frames and is deleted afterwards unless --keep.
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -482,7 +479,6 @@ export function readTranscript(dir, media, transcribe) {
     const transcript = parseVtt(fs.readFileSync(path.join(dir, f), 'utf8'));
     if (transcript.length) return { transcript, transcript_source: 'platform captions' };
   }
-  // No captions (every Instagram Reel, music-only or non-English videos): keep the frames and stats, describe the hook from the screen.
   if (!transcribe) return { transcript: [], transcript_source: 'none: no English platform captions' };
   const output = path.join(dir, 'transcript-words.json');
   try {

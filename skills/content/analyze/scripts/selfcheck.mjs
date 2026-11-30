@@ -345,6 +345,10 @@ test('analysis-shape', () => {
   assert.deepEqual(check(batch, pair), []);
   const sheet = cheatsheet(temp, { an: batch, vids: pair });
   assert.ok(sheet.includes('Visual: Hands at a desk') && sheet.includes('On screen: Look at the routers'));
+  assert.equal([...sheet.matchAll(/<li class="solo">/g)].length, 2);
+  const scored = { ...photo, platform: 'Instagram', baseline: { posts: 5, median_views: 100 } };
+  const scoredSheet = cheatsheet(temp, { an: batch, vids: [scored, pair[1]] });
+  assert.match(scoredSheet, /<b>4×<\/b><span>Visual: Hands at a desk/);
   Object.assign(pair[0], { platform: 'Instagram', upload_date: '2026-11-29', fetched_at: '2026-11-30' });
   const run = { dir: temp, an: batch, vids: pair, failures: [] };
   const board = render(temp, run).match(/class="board flat"[^]*?<\/section>/)[0];

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// node scout.mjs <profile-url>
-// Ranks a creator's 30 most recent posts against their own median views. Reads the channel list only: no downloads, no frames.
 // Prints one line per post (multiple, views, date, link, title) and a JSON summary on the last line.
 import { platform, channelListing, baselineStats, freshPost, isMain, listingPeers, MIN_COMPARISON_PEERS, numberFrom, tinyMultiple, YOUTUBE_SHORT_MAX_SECONDS } from './fetch.mjs';
 import { instagramReels, instagramReelsUrl } from './instagram.mjs';
