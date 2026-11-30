@@ -155,16 +155,18 @@ test('instagram-report', () => {
   assert.equal(table(csvLines.join('\n')).clip.status, 'failed');
 
   const offGrid = work('off-grid');
-  const peers = Array.from({ length: 6 }, (_, i) => reelNode('peer' + i, 100));
-  ok(cli('fetch', [offGrid, reelUrl('offgrid')], instagramFixture({
-    '/reel/offgrid/': [[200, reelPage('offgrid', { view_count: 800, play_count: 1000 })]],
+  const peers = [100, 200, 300, 400, 500].map((count) => reelNode('peer' + count, count));
+  peers.push(reelNode('recent', 2000));
+  ok(cli('fetch', [offGrid, reelUrl('offgrid'), reelUrl('recent')], instagramFixture({
+    '/reel/offgrid/': [[200, reelPage('offgrid', { view_count: 800, play_count: 1200 })]],
+    '/reel/recent/': [[200, reelPage('recent', { taken_at: now - 60 })]],
     '/alice/reels/': [[200, profilePage(peers)]],
   }, file)));
-  write(offGrid, 'analysis.json', analysis('offgrid'));
+  write(offGrid, 'analysis.json', analysis('offgrid', 'recent'));
   ok(cli('render', [offGrid]));
   const scored = table(fs.readFileSync(path.join(offGrid, 'metrics.csv'), 'utf8')).offgrid;
-  assert.deepEqual([scored.views, scored.plays, scored.multiple], ['', '1000', '10']);
-  assert.match(fs.readFileSync(path.join(offGrid, 'report.html'), 'utf8'), /6 other reels.*unknown pin status/);
+  assert.deepEqual([scored.views, scored.plays, scored.usual_count, scored.multiple], ['', '1200', '300', '4']);
+  assert.match(fs.readFileSync(path.join(offGrid, 'report.html'), 'utf8'), /5 other reels.*unknown pin status/);
 }, mediaTools);
 
 test('instagram-counts', () => {

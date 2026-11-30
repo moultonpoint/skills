@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { downloadInstagramReel, instagramReels, instagramReelsUrl, utcDate } from './instagram.mjs';
+import { downloadInstagramReel, instagramReels, instagramReelsUrl, readInstagramReel, utcDate } from './instagram.mjs';
 
 export function run(cmd, args, { stderr = false } = {}) {
   const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -47,6 +47,7 @@ function downloaderArgs(options, url) {
 }
 
 const publicTransport = (url, options) => run('yt-dlp', downloaderArgs(options, url));
+const instagramReelId = (url) => platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
 
 const NUMBER_FIELDS = {
   count: [0, 100e9, true],
@@ -419,7 +420,7 @@ export function instagramComparison(info, reels, nowSec) {
   return fallback;
 }
 
-async function viewComparison(info, grids, media) {
+async function viewComparison(info, grids, media, pages) {
   if (info.extractor_key !== 'Instagram') return { views: info.view_count, likes: info.like_count, comments: info.comment_count, baseline: baseline(info, media) };
   const list = instagramReelsUrl(info.channel);
   let lookup = grids.get(list);
@@ -430,7 +431,8 @@ async function viewComparison(info, grids, media) {
       grids.set(list, lookup);
     }
     const { reels } = await lookup.promise;
-    return instagramComparison(info, reels, Date.now() / 1000);
+    const dated = reels.map((r) => ({ ...r, timestamp: r.timestamp ?? pages.get(r.id)?.info?.timestamp }));
+    return instagramComparison(info, dated, Date.now() / 1000);
   } catch (e) {
     // The public request pacing still applies. Retry once on the next reel, then report the failure.
     if (lookup && lookup.attempts < 2 && (e.status >= 500 || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(e.code))) lookup.retry = true;
@@ -515,11 +517,11 @@ function downloadWithYtDlp(url, dir) {
   return { info, media: path.join(dir, media), transcript_note };
 }
 
-async function build(url, dir, { keep, transcribe }, grids) {
-  const reelId = platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
+async function build(url, dir, { keep, transcribe, pages }, grids) {
+  const reelId = instagramReelId(url);
   const output = reelId && path.join(dir, `${reelId}.mp4`);
   const { info, media: mp4, transcript_note } = reelId
-    ? { info: await downloadInstagramReel(reelId, output), media: output }
+    ? { info: await downloadInstagramReel(pages.get(reelId), output), media: output }
     : downloadWithYtDlp(url, dir);
   const { transcript, transcript_source, transcript_words } = readTranscript(dir, mp4, transcribe);
 
@@ -529,12 +531,12 @@ async function build(url, dir, { keep, transcribe }, grids) {
   if (!playback) throw new Error('video duration is unavailable');
   const cuts = shotCuts(mp4, media.start).filter((time) => time < playback);
   const fr = frames(mp4, cuts, playback, media.start, dir);
-  const { views, likes, comments, gridDate, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media);
+  const { views, likes, comments, gridDate, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media, pages);
   const v = numberFrom(views, 'count');
   const video = {
     url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: calendarDate(info.upload_date, { platform: true }) ?? calendarDate(gridDate, { platform: true }),
+    upload_date: calendarDate(reelId ? utcDate(info.timestamp) ?? gridDate : info.upload_date, { platform: true }),
     duration: playback, media_duration: media.duration,
     media_width: media.width, media_height: media.height, caption: info.description || info.title,
     stats: { views: v, likes: numberFrom(likes, 'count'), comments: numberFrom(comments, 'count'),
@@ -664,6 +666,11 @@ if (isMain(import.meta.url)) {
     const attempts = previous.filter((attempt) => !requested.has(attempt.url)).concat(pending);
     saveFetchResults(outDir, attempts);
     const grids = new Map();
+    opts.pages = new Map();
+    for (const { url } of pending) {
+      const id = instagramReelId(url);
+      if (id && !opts.pages.has(id)) opts.pages.set(id, await readInstagramReel(id).catch((error) => ({ error })));
+    }
     let failed = 0;
     for (const attempt of pending) {
       try {

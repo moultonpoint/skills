@@ -143,22 +143,21 @@ export function parseInstagramReel(html, id) {
   const reel = [...relayData(html, 'xig_polaris_media')].find((p) => p?.code === id)?.if_not_gated_logged_out;
   const source = reel?.video_versions?.find((v) => instagramCdn(v?.url))?.url;
   if (!source || reel.product_type !== 'clips') throw new Error('Instagram public Reel page exposed no downloadable video');
-  const date = utcDate(timestamp(reel.taken_at));
   const counts = observedCounts(reel, 'Instagram public Reel', ['view_count', 'play_count']);
   const alternate = observedCounts(reel, 'Instagram public Reel', [counts.view_metric === 'plays' ? 'view_count' : 'play_count']);
   return { source, info: {
     id, extractor_key: 'Instagram', webpage_url: `https://www.instagram.com/reel/${id}/`,
     channel: reel.user?.username, uploader: reel.user?.full_name || reel.user?.username,
     uploader_url: instagramReelsUrl(reel.user?.username)?.replace(/reels\/$/, ''),
-    upload_date: date, description: reel.caption?.text,
+    timestamp: timestamp(reel.taken_at), description: reel.caption?.text,
     ...counts, alternate,
   } };
 }
 
-export async function downloadInstagramReel(id, output) {
-  const page = `https://www.instagram.com/reel/${id}/`;
-  const { info, source } = parseInstagramReel(await publicPage(page), id);
-  const stream = await publicResponse(source, { Referer: page });
+export const readInstagramReel = async (id) => parseInstagramReel(await publicPage(`https://www.instagram.com/reel/${id}/`), id);
+export async function downloadInstagramReel({ info, source, error }, output) {
+  if (error) throw error;
+  const stream = await publicResponse(source, { Referer: info.webpage_url });
   await pipeline(stream, createWriteStream(output, { flags: 'wx' }));
   return info;
 }
