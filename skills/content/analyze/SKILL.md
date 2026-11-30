@@ -17,7 +17,7 @@ yt-dlp --ignore-config --no-plugin-dirs --version
 yt-dlp --ignore-config --no-plugin-dirs --js-runtimes node --remote-components ejs:github --version
 ```
 
-For YouTube, check Node.js 22+ or Deno 2.3+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+For YouTube, verify Node.js 22+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS) with a real public Short download. In the YouTube command above, replace `--version` with `--verbose --no-playlist "<public Shorts URL>"`. Check that the log shows a Node challenge solve without a solver error and that the download succeeds. If yt-dlp selects a different runtime, remove that runtime from its PATH and repeat the check.
 
 ## Workflow
 
