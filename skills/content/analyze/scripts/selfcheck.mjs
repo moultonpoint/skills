@@ -263,32 +263,33 @@ test('speech', () => {
   const pace = { words: 2, speech_span: { start: 1, end: 4 }, wpm: 40 };
   assert.deepEqual(speechMetrics(split, 4), pace);
   assert.deepEqual(speechMetrics([], 4, split.map(({ text, ...timing }) => ({ w: text, ...timing }))), pace);
-  // Cleaned display text and exact cue boundaries from the YouTube audit.
+  // Opening cues from the YouTube audit’s public English caption track.
   const lines = ["Okay, we made it to Def Con, but we got", "lost. So, I don't know where we are.", "We're like so far from where we got to"];
   const rolling = parseVtt(`WEBVTT
 
-00:00:00.880 --> 00:00:03.350
-${lines[0]}
+00:00:00.880 --> 00:00:03.350 align:start position:0%
 
-00:00:03.350 --> 00:00:03.360
-${lines[0]}
+Okay,<00:00:01.080><c> we</c><00:00:01.160><c> made</c><00:00:01.320><c> it</c><00:00:01.440><c> to</c><00:00:01.960><c> Def</c><00:00:02.120><c> Con,</c><00:00:02.760><c> but</c><00:00:03.040><c> we</c><00:00:03.160><c> got</c>
 
-00:00:03.360 --> 00:00:04.870
-${lines[0]}
-${lines[1]}
+00:00:03.350 --> 00:00:03.360 align:start position:0%
+Okay, we made it to Def Con, but we got
 
-00:00:04.870 --> 00:00:04.880
-${lines[1]}
+00:00:03.360 --> 00:00:04.870 align:start position:0%
+Okay, we made it to Def Con, but we got
+lost.<00:00:03.760><c> So,</c><00:00:03.840><c> I</c><00:00:03.880><c> don't</c><00:00:04.000><c> know</c><00:00:04.040><c> where</c><00:00:04.160><c> we</c><00:00:04.240><c> are.</c>
 
-00:00:04.880 --> 00:00:06.190
-${lines[1]}
-${lines[2]}
+00:00:04.870 --> 00:00:04.880 align:start position:0%
+lost. So, I don't know where we are.
 
-00:00:06.190 --> 00:00:06.200
-${lines[2]}
+00:00:04.880 --> 00:00:06.190 align:start position:0%
+lost. So, I don't know where we are.
+We're<00:00:05.160><c> like</c><00:00:05.280><c> so</c><00:00:05.480><c> far</c><00:00:05.680><c> from</c><00:00:05.800><c> where</c><00:00:05.880><c> we</c><00:00:06.000><c> got</c><00:00:06.120><c> to</c>
 
-00:00:06.200 --> 00:00:10.790
-${lines[2]}
+00:00:06.190 --> 00:00:06.200 align:start position:0%
+We're like so far from where we got to
+
+00:00:06.200 --> 00:00:10.790 align:start position:0%
+We're like so far from where we got to
 be.`);
   assert.deepEqual(rolling.map(({ text }) => text), [...lines, 'be.']);
   assert.deepEqual(speechMetrics(rolling, 10.79), { words: 28, speech_span: { start: 0.88, end: 10.79 }, wpm: 170 });
