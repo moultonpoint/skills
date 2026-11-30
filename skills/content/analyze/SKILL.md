@@ -8,16 +8,17 @@ description: Analyze public TikToks, Instagram Reels and YouTube Shorts. Use for
 Check Node.js 20+, FFmpeg and ffprobe.
 Ask for public HTTPS links. Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
 
-## Downloader check
+## Downloader setup
 
-For TikTok and YouTube, run the matching command to check that yt-dlp accepts Analyze’s flags. Update yt-dlp if it rejects a flag.
+For TikTok and YouTube, use a current yt-dlp. Update yt-dlp if it rejects a flag.
+
+For YouTube, verify Node.js 22+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS) with a real public Short download.
 
 ```sh
-yt-dlp --ignore-config --no-plugin-dirs --version
-yt-dlp --ignore-config --no-plugin-dirs --js-runtimes node --remote-components ejs:github --version
+yt-dlp --ignore-config --no-plugin-dirs --js-runtimes node --remote-components ejs:github --verbose --no-playlist "<public Shorts URL>"
 ```
 
-For YouTube, verify Node.js 22+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS) with a real public Short download. In the YouTube command above, replace `--version` with `--verbose --no-playlist "<public Shorts URL>"`. Check that the log shows a Node challenge solve without a solver error and that the download succeeds. If yt-dlp selects a different runtime, remove that runtime from its PATH and repeat the check.
+Check that the log shows a Node challenge solve without a solver error and that the download succeeds. If yt-dlp selects a different runtime, remove that runtime from its PATH and repeat the check.
 
 ## Workflow
 

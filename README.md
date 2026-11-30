@@ -4,7 +4,7 @@
 
 ## Install
 
-Give your agent terminal, network and image-reading access. Install Node.js 20+ and FFmpeg with ffprobe. Instagram Reel fetches use native HTTPS. TikTok and YouTube also need yt-dlp. Check that your build accepts the [downloader flags](./skills/content/analyze/SKILL.md#downloader-check).
+Give your agent terminal, network and image-reading access. Install Node.js 20+ and FFmpeg with ffprobe. Instagram Reel fetches use native HTTPS. TikTok and YouTube also need a current yt-dlp.
 For YouTube, use Node.js 22+ with the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Official yt-dlp binaries bundle EJS. Analyze allows yt-dlp to get EJS from GitHub.
 
 ### Claude Code

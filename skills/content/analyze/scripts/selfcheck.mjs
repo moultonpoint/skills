@@ -512,6 +512,15 @@ test('guest-downloader', () => {
       assert.ok(!args.some((arg) => /^(?:--(?:cookies?|config-locations|plugin-dirs|add-headers?|username|password|netrc)(?:[-=]|$)|-[unp])/.test(arg)), line);
     }
   }
+  const oldDownloader = preload(`
+    import cp from 'node:child_process';
+    cp.spawnSync = () => ({ status: 2, stderr: 'yt-dlp: error: no such option: --no-plugin-dirs' });
+  `);
+  for (const result of [cli('fetch', [work('old-downloader'), photo.url], oldDownloader),
+    cli('scout', ['https://www.tiktok.com/@alice'], oldDownloader)]) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /update yt-dlp/);
+  }
 });
 
 try {

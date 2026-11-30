@@ -6,10 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { downloadInstagramReel, instagramReels, instagramReelsUrl, readInstagramReel, utcDate } from './instagram.mjs';
 
+const updateDownloader = 'yt-dlp rejected a downloader flag. Please update yt-dlp.';
 export function run(cmd, args, { stderr = false } = {}) {
   const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
   if (result.error?.code === 'ENOENT') throw new Error(`${cmd} not found; install it`);
   if (result.error) throw result.error;
+  if (cmd === 'yt-dlp' && result.status === 2 && /\bno such option\b/i.test(result.stderr)) throw new Error(updateDownloader);
   if (result.status !== 0) throw new Error(`${cmd}: ${result.stderr.trim() || 'process failed'}`);
   return stderr ? result.stderr : result.stdout;
 }
@@ -356,7 +358,9 @@ export function channelListing(list) {
       const good = (xs) => xs.filter((x) => x.view_count > 0).length;
       if (good(entries) > good(best.entries)) best = { entries, creator_handle: channelCreator(listing) };
       if (best.entries.length && good(best.entries) >= 0.8 * best.entries.length) break;
-    } catch { /* retry */ }
+    } catch (error) {
+      if (error.message === updateDownloader) throw error;
+    }
   }
   return best;
 }
