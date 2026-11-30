@@ -401,6 +401,14 @@ test('retry-failures', () => {
     assert.ok(!exported.includes(adapter), name);
     assert.match(exported, /Local transcription failed/);
   }
+  fs.writeFileSync(adapter, "import { execFileSync } from 'node:child_process'; execFileSync('whisper-selfcheck-missing');");
+  const noEngine = cli('fetch', [mixedDir, first, '--transcribe', adapter], youtubeFixture({ [first]: { id: 'first', file } }));
+  ok(noEngine);
+  assert.match(noEngine.stdout, /no local transcriber found/);
+  const saved = json(mixedDir, 'first/video.json');
+  assert.deepEqual([saved.transcript, saved.words, saved.wpm], [[], null, null]);
+  assert.match(saved.transcript_note, /found no local transcriber/);
+  for (const file of ['hook.jpg', 'sheet.jpg']) assert.ok(fs.existsSync(path.join(mixedDir, 'first', file)));
 }, mediaTools);
 
 test('trust-boundaries', () => {
