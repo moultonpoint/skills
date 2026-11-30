@@ -18,7 +18,7 @@ Look in `./analyze/<YYYY-MM-DD>-<short-slug>/` for the default run folder.
 
 - `report.html` opens offline. Full video cards include source links, sampled opening frames, detected scene changes, any available transcript and the agent’s notes on the opening, layout and story beats. A shared copy carries the embedded images, any included transcript and source links.
 - `metrics.csv` contains selected measurements for each video. Unavailable measurements have blank cells. Import `id` as text.
-- `cheatsheet.html` is a printable sheet with available takeaways, openings and tests.
+- `cheatsheet.html` is a printable sheet with up to three takeaways, three openings and three tests when available. Each opening shows a spoken quote, on-screen text or a visual description, in that order of preference. Openings can appear without a comparison score.
 - Failed links appear in the report and CSV when some videos succeed. If every link fails, the agent reports the failures.
 
 Each opening sample uses the frame nearest its half-second target in the first three seconds, labeled with the frame’s playback time. Scene changes are detected from the picture and can include graphics or transitions.

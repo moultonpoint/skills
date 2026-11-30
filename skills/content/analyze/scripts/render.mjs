@@ -490,13 +490,13 @@ function sheetParts(an, vids, groupCount, h = 'h2') {
   const moves = (b.for_you?.length ? b.for_you : [...new Set(vids.slice(0, 3).flatMap((v) => an.videos[v.id].steal?.slice(0, vids.length > 1 ? 1 : 3) || []))]).slice(0, 3);
   // An opening that won months ago won against an older usual, so its age is shown.
   const old = (v) => { const d = metrics(v).age_days; return d >= 60 ? ` <small class="age">${ago(d).replaceAll(' ', '\u00a0')}</small>` : ''; };
-  const lines = vids.filter((v) => vids.length < 2 || mult(v) != null).map((v) => [v, an.videos[v.id].hook || {}]).filter(([, h]) => h.spoken || h.text_on_screen || (vids.length < 2 && h.visual)).slice(0, 3);
+  const lines = vids.map((v) => [v, an.videos[v.id].hook || {}]).filter(([, h]) => h.spoken || h.text_on_screen || h.visual).slice(0, 3);
   // Patterns with a test the agent wrote, seen in the most videos first: a title alone is nothing to film.
   const tests = (b.patterns || []).filter((p) => p.test).sort((p, q) => (q.videos?.length || 0) - (p.videos?.length || 0)).slice(0, 3);
   return {
     tested: new Set(tests),
     moves: moves.length ? `<ol class="moves">${moves.map((t) => `<li>${figures(esc(curly(t)))}</li>`).join('')}</ol>` : '',
-    rest: `${lines.length ? `<${h}>${vids.length > 1 ? (groupCount > 1 ? 'Openings' : 'Best openings') : 'Opening line'}</${h}><ol class="lines">${lines.map(([v, h]) => `<li${mult(v) == null ? ' class="solo"' : ''}>${mult(v) != null ? `<b>${mx(v)}</b>` : ''}<span>${say(h, vids.length > 1 ? 100 : undefined)}${old(v)}</span></li>`).join('')}</ol>` : ''}${tests.length ? `<${h}>Patterns to test</${h}><div class="tests">${tests.map((p) => `<p><b>${esc(curly(p.title))}</b>${figures(esc(curly(p.test)))}</p>`).join('')}</div>` : ''}`,
+    rest: `${lines.length ? `<${h}>${vids.length > 1 ? (groupCount === 1 && lines.every(([v]) => mult(v) != null) ? 'Best openings' : 'Openings') : 'Opening'}</${h}><ol class="lines">${lines.map(([v, h]) => `<li${mult(v) == null ? ' class="solo"' : ''}>${mult(v) != null ? `<b>${mx(v)}</b>` : ''}<span>${say(h, vids.length > 1 ? 100 : undefined)}${old(v)}</span></li>`).join('')}</ol>` : ''}${tests.length ? `<${h}>Patterns to test</${h}><div class="tests">${tests.map((p) => `<p><b>${esc(curly(p.title))}</b>${figures(esc(curly(p.test)))}</p>`).join('')}</div>` : ''}`,
   };
 }
 

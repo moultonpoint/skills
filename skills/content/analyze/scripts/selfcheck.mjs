@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { channelCreator, instagramComparison, listingPeers, parseArgs, parseVtt,
   readTranscript, run, speechMetrics } from './fetch.mjs';
-import { check, csv, load, metrics, render } from './render.mjs';
+import { check, cheatsheet, csv, load, metrics, render } from './render.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
 import { rank } from './scout.mjs';
 
@@ -304,6 +304,12 @@ test('numbers', () => {
 });
 
 test('analysis-shape', () => {
+  const pair = [photo, { ...photo, id: 'other' }];
+  const batch = analysis('clip', 'other');
+  batch.videos.other = { ...visual, hook: { text_on_screen: 'Look at the routers' } };
+  assert.deepEqual(check(batch, pair), []);
+  const sheet = cheatsheet(temp, { an: batch, vids: pair });
+  assert.ok(sheet.includes('Visual: Hands at a desk') && sheet.includes('On screen: Look at the routers'));
   const video = { ...photo, duration: 2.7, media_duration: 2.7, transcript: [{ start: 0, end: 2, text: 'See my desk' }] };
   const an = { videos: { clip: { ...visual, hook: { spoken: 'See my desk' }, structure: [{ t: '0:00-0:03', beat: 'Hands move' }] } } };
   assert.deepEqual(check(an, [video]), []);
