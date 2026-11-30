@@ -275,7 +275,7 @@ test('local-transcriber', () => {
 
 test('numbers', () => {
   const captions = (length) => Array.from({ length }, (_, i) => ({ start: 0, end: 1, text: i ? '[Music]' : 'I got 997 likes' }));
-  const video = { ...photo, duration: 8, media_duration: 8, transcript: captions(64),
+  const video = { ...photo, duration: 12, media_duration: 12, media_width: 608, shots: { cuts: [0.868, 11.044378] }, transcript: captions(64),
     transcript_note: 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable',
     creator_handle: 'alice', fetched_at: '2026-11-29', upload_date: '20251117', stats: { views: 400, likes: 101 } };
   const other = { ...video, id: 'other', creator_handle: 'bob', transcript: captions(101), stats: { views: 800, likes: 88 } };
@@ -284,7 +284,8 @@ test('numbers', () => {
   const checkNumbers = (summary, videos = [video, other]) => check(prose(summary), videos);
   for (const figure of ['64 and 101 caption lines', 'They said “I got 997 likes”', 'HTTP 429', 'the first 3 seconds',
     'Likes reached 101', 'The like rate was 25.25%', 'The like rate was 25%', 'On the one hand, the creator points at the screen.',
-    'Both videos got 101 likes', 'Eighty-eight likes']) {
+    'Both videos got 101 likes', 'Eighty-eight likes', 'A scene change was detected at 11.044378 seconds.',
+    '608 pixels wide', 'The next detected scene change is at 0.868 seconds.', 'Logos replace one another.']) {
     assert.deepEqual(checkNumbers(figure), [], figure);
   }
   for (const [figure, unsupported] of [['Likes reached 998', '998'], ['４０１ views', '401'], ['#999 overall', '999'],

@@ -1,4 +1,4 @@
-import { calendarDate, frameEvidence, OPENING_WINDOW_SECONDS } from './fetch.mjs';
+import { calendarDate, OPENING_WINDOW_SECONDS } from './fetch.mjs';
 
 const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
 const tens = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
@@ -12,7 +12,7 @@ const token = new RegExp(String.raw`${dateOrClock}|(?:${digit}|\b(?<word>${word}
 const references = /https?:\/\/\S+|@[\p{L}\p{N}_.-]+|#[\p{L}_][\p{L}\p{N}_.-]*/gu;
 
 function numbers(text) {
-  const prose = text.normalize('NFKC').replace(references, '').replace(/\bon the one hand\b/gi, '');
+  const prose = text.normalize('NFKC').replace(references, '').replace(/\b(?:on the one hand|one another)\b/gi, '');
   const matches = [...prose.matchAll(token)];
   return matches.map((match, i) => {
     const { date, minutes, seconds, digit, word, unit } = match.groups;
@@ -30,10 +30,16 @@ function numbers(text) {
 
 export function checkAnalysisNumbers(analysis, videos, measure) {
   const measured = [], rounded = [], problems = [];
-  for (const video of videos) {
-    const row = measure(video), frames = ['hook', 'sheet'].map((kind) => frameEvidence(video, kind));
-    measured.push(row.baseline.posts, row.baseline.median_views, video.transcript?.length,
-      row.duration_s == null ? null : Math.min(row.duration_s, OPENING_WINDOW_SECONDS), ...frames.map((times) => times?.length), ...frames.flat(),
+  const collect = (value, into = measured) => {
+    if (Number.isFinite(value)) into.push(value);
+    else if (value && typeof value === 'object') Object.values(value).forEach((child) => collect(child, into));
+  };
+  for (const { stats, ...video } of videos) {
+    const row = measure({ ...video, stats });
+    collect(video);
+    for (const [key, value] of Object.entries(stats ?? {})) collect(value, stats.approximate_counts?.includes(key) ? rounded : measured);
+    measured.push(row.baseline.posts, row.baseline.median_views, video.transcript?.length, video.frames?.hook?.times?.length, video.frames?.sheet?.times?.length,
+      row.duration_s == null ? null : Math.min(row.duration_s, OPENING_WINDOW_SECONDS),
       calendarDate(video.upload_date, { platform: true }), calendarDate(video.fetched_at, { platform: true }),
       Number(video.transcript_note?.match(/\bHTTP (\d{3})\b/)?.[1]));
     for (const [key, value] of Object.entries(row)) {
