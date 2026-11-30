@@ -339,6 +339,8 @@ test('numbers', () => {
   assert.deepEqual(checkNumbers('About 1.2M views', [rounded, other]), []);
   assert.match(checkNumbers('1,200,000 views', [rounded, other]).join('\n'), /unsupported number "1,200,000"/);
   assert.equal(metrics(rounded).like_pct, null);
+  assert.deepEqual(checkNumbers('Across 2 videos, the setup is visible.'), []);
+  assert.deepEqual(checkNumbers('Across 17 videos, the setup is visible.').length, 1);
 });
 
 test('analysis-shape', () => {

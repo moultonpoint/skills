@@ -46,6 +46,8 @@ export function checkAnalysisNumbers(analysis, videos, measure) {
       if (Number.isFinite(value)) (row.observations[key === 'plays' ? 'views' : key]?.approximate ? rounded : measured).push(value);
     }
   }
+  // Batch prose may count the videos analyzed or cited by a pattern.
+  measured.push(videos.length, ...(analysis?.batch?.patterns ?? []).map((pattern) => pattern?.videos?.length));
 
   const structured = /^(?:date|videos\.[^.]+\.hook\.spoken|videos\.[^.]+\.structure\.\d+\.t|batch\.patterns\.\d+\.videos)$/;
   // shortcut: Match numbers against saved values (including text) and derived metrics. Check sources for the surrounding claim.
