@@ -140,7 +140,7 @@ test('instagram-report', () => {
   assert.match(html, /@Alice · Nov 14, 2023/);
   const rows = table(fs.readFileSync(path.join(dir, 'metrics.csv'), 'utf8'));
   assert.deepEqual([rows.clip.plays, rows.clip.usual_count, rows.clip.multiple, rows.clip.likes, rows.clip.comments, rows.clip.wpm], ['900', '200', '4.5', '44', '0', '']);
-  assert.deepEqual([rows.rounded.plays, rows.rounded.upload_date, rows.rounded.plays_per_day, rows.rounded.multiple], ['1000', '', '', '']);
+  assert.deepEqual([rows.rounded.plays, rows.rounded.upload_date, rows.rounded.multiple], ['1000', '', '']);
   const alias = 'https://WWW.INSTAGRAM.COM/reel/clip/?igsh=guest';
   const retry = cli('fetch', [dir, '--replace', alias], instagramFixture({ '/reel/clip/': [[503, 'temporary']] }));
   assert.equal(retry.status, 1, retry.stderr);
@@ -297,7 +297,6 @@ test('numbers', () => {
   const rates = [{ ...video, stats: { views: 400, likes: 100 } }, { ...other, stats: { views: 400, likes: 120 } }];
   assert.deepEqual(checkNumbers('The like rate ranges from 25 to 30%.', rates), []);
   assert.deepEqual(checkNumbers('The like rate was 25–30%.', rates), []);
-  assert.equal(metrics({ ...video, fetched_at: null }).views_per_day, null);
   const rounded = { ...big, stats: { views: 1200000, approximate_counts: ['views'] } };
   assert.deepEqual(checkNumbers('About 1.2M views', [rounded, other]), []);
   assert.match(checkNumbers('1,200,000 views', [rounded, other]).join('\n'), /unsupported number "1,200,000"/);
@@ -311,6 +310,12 @@ test('analysis-shape', () => {
   assert.deepEqual(check(batch, pair), []);
   const sheet = cheatsheet(temp, { an: batch, vids: pair });
   assert.ok(sheet.includes('Visual: Hands at a desk') && sheet.includes('On screen: Look at the routers'));
+  Object.assign(pair[0], { platform: 'Instagram', upload_date: '2026-11-29', fetched_at: '2026-11-30' });
+  const run = { dir: temp, an: batch, vids: pair, failures: [] };
+  const board = render(temp, run).match(/class="board flat"[^]*?<\/section>/)[0];
+  assert.match(board, /Posted Nov 29, 2026/);
+  assert.doesNotMatch(board, /1 day old/);
+  assert.doesNotMatch(csv(temp, run).split('\n')[0], /age_days|views_per_day|plays_per_day/);
   const video = { ...photo, duration: 2.7, media_duration: 2.7, transcript: [{ start: 0, end: 2, text: 'See my desk' }] };
   const an = { videos: { clip: { ...visual, hook: { spoken: 'See my desk' }, structure: [{ t: '0:00-0:03', beat: 'Hands move' }] } } };
   assert.deepEqual(check(an, [video]), []);

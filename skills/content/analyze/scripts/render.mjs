@@ -3,7 +3,7 @@
 // Reads <outDir>/analysis.json (written by the agent, shape in ../SKILL.md) and each <outDir>/<id>/video.json (from fetch.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
-import { calendarDate, countAge, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
+import { calendarDate, framedShots, frameEvidence, numberFrom, playbackDuration, shortPlayback,
   shotEvidence, tinyMultiple, viewCount, viewMultiple, speechMetrics, spokenLines, YOUTUBE_SHORT_MAX_SECONDS,
   isMain, lockRun, publishReportFiles, readFetchResults } from './fetch.mjs';
 import { checkAnalysisNumbers } from './analysis-numbers.mjs';
@@ -31,6 +31,7 @@ const day = (value) => {
   const [, month, d] = date.split('-');
   return ['JanFebMarAprMayJunJulAugSepOctNovDec'.substr(3 * (+month - 1), 3), +d + ',', date.slice(0, 4)].join(' ');
 };
+const posted = (v) => uploadDate(v.upload_date) ? 'Posted ' + day(uploadDate(v.upload_date)) : '';
 // Metric figures in prose (7.36×, 2.1x, 12.8K, 1.2M, 0.28%) set in bold so the eye can hop between numbers.
 // Runs on escaped text: entities like &#39; are never followed by a unit, so they are left alone.
 export const figures = (h) => h.replace(/(?<![\w.#])(\d[\d,.]*(?:[–-]\d[\d,.]*)?(?:\s?(?:×|%|K(?![\w])|M(?![\w]))|x(?![\w])))/g, (m) => `<b class="fig">${m.replace(/x$/, '×')}</b>`);
@@ -182,7 +183,6 @@ const span = (t) => { const m = String(t).match(/^(\d+):([0-5]\d)\s*[–-]\s*(\d
 const pct = (x) => `${+Math.max(0, Math.min(100, x * 100)).toFixed(1)}%`;
 const secs = (x) => (x == null ? '–' : x < 60 ? `${x.toFixed(1)}\u00a0s` : mmss(x));
 const plural = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
-const ago = (d) => (d == null ? '' : `${d < 60 ? plural(d, 'day') : plural(Math.round(d / 30.4), 'month')} old`);
 // Cut by grapheme, so an emoji or an accented letter is never split.
 const GR = new Intl.Segmenter('en', { granularity: 'grapheme' });
 export const cut = (t, max = Infinity) => { const c = [...GR.segment(t)].map((g) => g.segment); if (c.length <= max) return t; const s = c.slice(0, max - 1).join(''), w = s.replace(/\s+\S*$/, ''); return (w.length > s.length * 0.6 ? w : s).trimEnd() + '…'; };
@@ -190,12 +190,11 @@ export const cut = (t, max = Infinity) => { const c = [...GR.segment(t)].map((g)
 export function metrics(v) {
   const observations = Object.fromEntries(['views', 'likes', 'comments', 'shares', 'saves'].map((key) => [key, viewCount(v, key)]));
   const { views, likes, comments, shares, saves } = observations;
-  const amount = views?.value ?? null, age = countAge(v), label = viewLabel(v);
+  const amount = views?.value ?? null, label = viewLabel(v);
   const duration = playbackDuration(v), media = numberFrom(v.media_duration, 'duration');
   const tx = Array.isArray(v.transcript) ? v.transcript : [];
   const speech = speechMetrics(tx, media, v.transcript_words, duration ?? 0);
   const shots = shotEvidence(v), baseline = comparisonEvidence(v);
-  const perDay = views && !views.approximate && age > 0 ? Math.round(amount / age) : null;
   const rates = Object.fromEntries(['like', 'comment', 'share', 'save'].map((key) => {
     const count = observations[key + 's'];
     const rate = count && !count.approximate && !views?.approximate && amount > 0 ? count.value / amount * 100 : null;
@@ -204,8 +203,7 @@ export function metrics(v) {
   return {
     ...speech, ...rates, observations, view_label: label, baseline, multiple: baseline.multiple ?? null,
     likes: likes?.value, comments: comments?.value, shares: shares?.value, saves: saves?.value,
-    views: label === 'views' ? amount : null, plays: label === 'plays' ? amount : null, age_days: age,
-    views_per_day: label === 'views' ? perDay : null, plays_per_day: label === 'plays' ? perDay : null,
+    views: label === 'views' ? amount : null, plays: label === 'plays' ? amount : null,
     followers: numberFrom(v.followers, 'count'), duration_s: duration, shots: shots.shots,
     avg_shot_s: shots.average == null ? null : +shots.average.toFixed(2), first_cut_s: shots.cuts?.[0] ?? null,
     hashtags: [...new Set(String(v.caption || '').match(/#[\p{L}\p{N}_]+/gu) || [])], sound: v.sound?.track ? [v.sound.track, v.sound.artist].filter(Boolean).join(' by ') : null,
@@ -257,7 +255,7 @@ function videoCard(v, a, dir, frame, board, pos) {
   const stats = [
     [x.view_label === 'plays' ? 'Plays' : 'Views', observedCount(x)],
     ...['Likes', 'Comments', 'Shares', 'Saves'].map((label) => [label, observedCount(x, label.toLowerCase())]),
-    ['Avg per day', x.views_per_day ?? x.plays_per_day], ['Followers', x.followers == null ? '' : num(x.followers)],
+    ['Followers', x.followers == null ? '' : num(x.followers)],
     ['Length', lengthLabel(x)], ['Shots', x.shots == null ? '' : `${x.shots} <small>${x.avg_shot_s} s avg</small>`],
     ['Pace', x.wpm == null ? '' : `${x.wpm} <small>wpm</small>`],
   ].filter(([, value]) => value != null && value !== '').map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
@@ -304,7 +302,7 @@ export function scale(ms) {
 function board(vids, an, hooks, label) {
   const facts = (v) => {
     const x = metrics(v), usual = usualSummary(x);
-    return [viewSummary(x), usual && 'usual ' + usual, ago(x.age_days), lengthLabel(x)].filter(Boolean).join(' · ');
+    return [viewSummary(x), usual && 'usual ' + usual, posted(v), lengthLabel(x)].filter(Boolean).join(' · ');
   };
   // No video has a usual: no scale to draw, and the order is the fetch order.
   if (!vids.some((v) => mult(v) != null)) return `<section class="board flat" id="overview"><h2>The videos</h2><p class="note">Comparison scores are unavailable for these videos.</p><ol>${vids.map((v) => `<li><a href="#${at(v)}"><i class="thumb${hooks.has(v.id) ? ` ${hooks.get(v.id)}` : ''}"></i><span class="who"><span class="line">${named(an.videos[v.id])}</span></span><span class="sub">${facts(v)}</span></a></li>`).join('')}</ol>${LIMITS}</section>`;
@@ -364,7 +362,7 @@ main.wrap{padding-top:clamp(36px,5vw,64px);padding-bottom:80px}
 .bar::after{content:"";position:absolute;top:-6px;bottom:-6px;left:var(--one);width:2px;margin-left:-1px;background:var(--ink)}
 .x:not(.none)::after{content:" of usual";font-size:0}.x{text-align:right;white-space:nowrap;font-size:1.35rem;font-weight:700;letter-spacing:-.02em;line-height:1}.sub{grid-column:2/-1}
 .batch{margin:clamp(48px,7vw,80px) 0 0}
-.foryou{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:8px clamp(28px,4vw,56px);background:var(--band);color:var(--band-ink);border-radius:var(--r);padding:28px;margin:0 0 clamp(48px,7vw,80px)}.foryou h2,.foryou h3{font-size:.9375rem;font-weight:600;letter-spacing:0;color:var(--band-mute);margin:0 0 10px}.foryou h3+*{margin-bottom:18px}.foryou .lines li,.foryou .tests p{border-color:#3A3C43}.tests :first-child{display:block}.age{color:var(--band-mute)}
+.foryou{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:8px clamp(28px,4vw,56px);background:var(--band);color:var(--band-ink);border-radius:var(--r);padding:28px;margin:0 0 clamp(48px,7vw,80px)}.foryou h2,.foryou h3{font-size:.9375rem;font-weight:600;letter-spacing:0;color:var(--band-mute);margin:0 0 10px}.foryou h3+*{margin-bottom:18px}.foryou .lines li,.foryou .tests p{border-color:#3A3C43}.tests :first-child{display:block}
 .moves{margin:0;padding-left:1.4em;font-size:clamp(1.05rem,1.8vw,1.3rem);font-weight:500;line-height:1.4}.moves li{padding:6px 0 6px 4px;max-width:68ch}.moves li::marker{font-weight:700}
 .patterns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:0 40px}
 .pattern{border-top:var(--hr);padding:16px 0 8px}.pattern h4{font-size:1.125rem;line-height:1.3;margin:0 0 6px;text-wrap:pretty}.pattern p{font-size:.95rem}
@@ -431,7 +429,7 @@ function numbers(vids, label, an) {
   const cols = [['vs usual', (x) => x.multiple == null ? '' : fx(x.multiple)],
     ['Usual count', usualSummary],
     ['Public count', viewSummary], ['Likes', (x) => observedCount(x, 'likes')], ['Comments', (x) => observedCount(x, 'comments')],
-    ['Avg per day', (x) => x.views_per_day ?? x.plays_per_day], ['Length', lengthLabel], ['Avg shot (s)', (x) => x.avg_shot_s],
+    ['Length', lengthLabel], ['Avg shot (s)', (x) => x.avg_shot_s],
     ['First cut (s)', (x) => x.first_cut_s == null && x.shots != null ? 'none' : x.first_cut_s], ['wpm', (x) => x.wpm]];
   return `<section class="numbers" id="numbers">${hd(an.headlines, 'numbers', 'By the numbers')}<p class="note">A tilde marks a rounded public count. First cut is the first detected scene change.</p><div class="scroll" tabindex="0" role="region" aria-label="By the numbers table"><table><caption class="sr">Every video’s numbers</caption><thead><tr><th>Video</th>${cols.map(([k]) => `<th>${k}</th>`).join('')}</tr></thead><tbody>${vids.map((v) => { const x = metrics(v);
     // The rank alone means nothing three columns later, so each row carries its thumbnail and opening line.
@@ -463,7 +461,7 @@ export function load(dir) {
 }
 
 const CSV_COLS = ['id', 'rank', 'creator', 'creator_handle', 'url', 'upload_date', 'multiple', 'usual_count', 'views', 'plays', 'count_source',
-  'likes', 'comments', 'shares', 'saves', 'age_days', 'views_per_day', 'plays_per_day', 'followers', 'like_pct', 'comment_pct',
+  'likes', 'comments', 'shares', 'saves', 'followers', 'like_pct', 'comment_pct',
   'share_pct', 'save_pct', 'duration_s', 'shots', 'avg_shot_s', 'first_cut_s', 'wpm', 'sound', 'hashtags', 'opening_line',
   'opening_source', 'approximate_counts', 'estimated_metrics', 'status', 'failure_reason'];
 // Text from the platform could start with = + - @ and run as a spreadsheet formula; a leading ' keeps it text.
@@ -488,15 +486,13 @@ function sheetParts(an, vids, groupCount, h = 'h2') {
   const b = vids.length > 1 ? an.batch || {} : {};
   // No batch advice (or one video): the first takeaway from each of the best videos stands in.
   const moves = (b.for_you?.length ? b.for_you : [...new Set(vids.slice(0, 3).flatMap((v) => an.videos[v.id].steal?.slice(0, vids.length > 1 ? 1 : 3) || []))]).slice(0, 3);
-  // An opening that won months ago won against an older usual, so its age is shown.
-  const old = (v) => { const d = metrics(v).age_days; return d >= 60 ? ` <small class="age">${ago(d).replaceAll(' ', '\u00a0')}</small>` : ''; };
   const lines = vids.map((v) => [v, an.videos[v.id].hook || {}]).filter(([, h]) => h.spoken || h.text_on_screen || h.visual).slice(0, 3);
   // Patterns with a test the agent wrote, seen in the most videos first: a title alone is nothing to film.
   const tests = (b.patterns || []).filter((p) => p.test).sort((p, q) => (q.videos?.length || 0) - (p.videos?.length || 0)).slice(0, 3);
   return {
     tested: new Set(tests),
     moves: moves.length ? `<ol class="moves">${moves.map((t) => `<li>${figures(esc(curly(t)))}</li>`).join('')}</ol>` : '',
-    rest: `${lines.length ? `<${h}>${vids.length > 1 ? (groupCount === 1 && lines.every(([v]) => mult(v) != null) ? 'Best openings' : 'Openings') : 'Opening'}</${h}><ol class="lines">${lines.map(([v, h]) => `<li${mult(v) == null ? ' class="solo"' : ''}>${mult(v) != null ? `<b>${mx(v)}</b>` : ''}<span>${say(h, vids.length > 1 ? 100 : undefined)}${old(v)}</span></li>`).join('')}</ol>` : ''}${tests.length ? `<${h}>Patterns to test</${h}><div class="tests">${tests.map((p) => `<p><b>${esc(curly(p.title))}</b>${figures(esc(curly(p.test)))}</p>`).join('')}</div>` : ''}`,
+    rest: `${lines.length ? `<${h}>${vids.length > 1 ? (groupCount === 1 && lines.every(([v]) => mult(v) != null) ? 'Best openings' : 'Openings') : 'Opening'}</${h}><ol class="lines">${lines.map(([v, h]) => `<li${mult(v) == null ? ' class="solo"' : ''}>${mult(v) != null ? `<b>${mx(v)}</b>` : ''}<span>${say(h, vids.length > 1 ? 100 : undefined)}</span></li>`).join('')}</ol>` : ''}${tests.length ? `<${h}>Patterns to test</${h}><div class="tests">${tests.map((p) => `<p><b>${esc(curly(p.title))}</b>${figures(esc(curly(p.test)))}</p>`).join('')}</div>` : ''}`,
   };
 }
 
@@ -513,7 +509,7 @@ export function cheatsheet(dir, { an, vids, failures } = load(dir)) {
 h1{font-size:1.9rem;line-height:1.1;letter-spacing:-.03em;margin:0 0 6px;text-wrap:balance}.date{margin:0 0 28px}
 h2{font-size:.8125rem;font-weight:600;margin:26px 0 8px}
 .moves{margin:0;padding-left:1.3em;font-size:1.35rem;font-weight:600;line-height:1.35;letter-spacing:-.01em}.moves li{padding:6px}
-.lines{list-style:none;margin:0;padding:0}.lines li.solo{grid-template-columns:1fr}.lines li,.tests p{margin:0;padding:8px 0;border-top:1px solid var(--l)}.lines li{display:grid;grid-template-columns:4rem 1fr;gap:12px;font-size:1.05rem}.lines span{unicode-bidi:plaintext}.tests :first-child{display:block}.age{color:var(--m)}
+.lines{list-style:none;margin:0;padding:0}.lines li.solo{grid-template-columns:1fr}.lines li,.tests p{margin:0;padding:8px 0;border-top:1px solid var(--l)}.lines li{display:grid;grid-template-columns:4rem 1fr;gap:12px;font-size:1.05rem}.lines span{unicode-bidi:plaintext}.tests :first-child{display:block}
 .foot{margin-top:30px;font-size:.75rem}
 @page{margin:12mm}@media print{:root{--b:#fff;--f:#15171C;--m:#55565B;--c:#fff}.page{margin:0;border:0;padding:0;max-width:none}.tests{font-size:.85rem;line-height:1.4}.top,.date{margin-bottom:12px}h2{margin:14px 0 4px}.moves{font-size:1.05rem}.moves li,.lines li,.tests p{padding:4px 0}}
 @media (max-width:640px){.page{margin:0;border:0;border-radius:0;padding:28px 20px}}`;
@@ -567,7 +563,7 @@ ${b.patterns?.length ? `<h3>Patterns</h3><div class="patterns">${[...b.patterns]
   const low = rated.length > 1 && rated.at(-1), pic = (v) => (hooks.has(v.id) ? `<i class="thumb ${hooks.get(v.id)}"></i>` : '');
   // "Best" only when one beat its usual by over 10%; with one measured video there is nothing to rank it against, so the kicker says that.
   const kick = !many ? '' : rated.length > 1 ? `Highest of ${plural(rated.length, 'video')}` : `The only one of ${vids.length} with a usual to compare`;
-  const lead = groupCount === 1 ? `<div class="lead"><a class="lt${hooks.has(top.id) ? '' : ' nf'}" href="#${at(top)}">${pic(top)}<span>${kick ? `<span class="k">${kick}</span>` : ''}<b class="lx">${mx(top)}</b><span class="k">${esc(creatorLabel(top) || 'The creator')}’s usual ${viewLabel(top)}</span><span class="lq">${opener(an.videos[top.id])}</span><span class="k">${[viewSummary(metrics(top)), ago(metrics(top).age_days)].filter(Boolean).join(', ')}. Usual: ${num(comparisonEvidence(top).median_views)}.</span></span></a>${low ? `<a class="low${hooks.has(low.id) ? '' : ' nf'}" href="#${at(low)}">${pic(low)}<span><span class="k">Lowest of the ${rated.length} with a usual</span><b>${mx(low)}</b>${who(low)} ${opener(an.videos[low.id], 48)}</span></a>` : ''}</div>` : '';
+  const lead = groupCount === 1 ? `<div class="lead"><a class="lt${hooks.has(top.id) ? '' : ' nf'}" href="#${at(top)}">${pic(top)}<span>${kick ? `<span class="k">${kick}</span>` : ''}<b class="lx">${mx(top)}</b><span class="k">${esc(creatorLabel(top) || 'The creator')}’s usual ${viewLabel(top)}</span><span class="lq">${opener(an.videos[top.id])}</span><span class="k">${[viewSummary(metrics(top)), posted(top)].filter(Boolean).join(', ')}. Usual: ${num(comparisonEvidence(top).median_views)}.</span></span></a>${low ? `<a class="low${hooks.has(low.id) ? '' : ' nf'}" href="#${at(low)}">${pic(low)}<span><span class="k">Lowest of the ${rated.length} with a usual</span><b>${mx(low)}</b>${who(low)} ${opener(an.videos[low.id], 48)}</span></a>` : ''}</div>` : '';
   const pos = (i) => many && { i, n: vids.length, prev: vids[i - 1], next: vids[i + 1], label: tag };
   // Nobody reads 38 deep dives: past 15, the 5 best and 3 lowest measured videos get full cards, the rest a short entry, in page order.
   const pool = rated.length ? rated : vids, full = new Set(vids.length > 15 ? [...pool.slice(0, 5), ...pool.slice(-3)] : vids), parts = [];

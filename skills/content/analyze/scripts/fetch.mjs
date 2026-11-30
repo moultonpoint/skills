@@ -91,14 +91,6 @@ export function viewCount(video, field = 'views') {
   return value == null ? null : { value, approximate: video.stats?.approximate_counts?.includes(field) === true };
 }
 
-export function countAge(video) {
-  const upload = calendarDate(video.upload_date, { platform: true });
-  const capture = calendarDate(video.fetched_at, { platform: true });
-  if (!upload || !capture) return null;
-  const days = (Date.parse(capture) - Date.parse(upload)) / 864e5;
-  return days >= 0 ? days : null;
-}
-
 export const tinyMultiple = (multiple) => multiple > 0 && multiple < 0.01 ? '<0.01' : null;
 
 export function shotEvidence(video) {
