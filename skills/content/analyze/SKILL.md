@@ -5,7 +5,19 @@ description: Analyze public TikToks, Instagram Reels and YouTube Shorts. Use for
 
 # Analyze
 
-Check Node.js 20+, yt-dlp, FFmpeg and ffprobe. For YouTube, check Node.js 22+ or Deno 2.3+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Ask for public HTTPS links. Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
+Check Node.js 20+, FFmpeg and ffprobe.
+Ask for public HTTPS links. Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
+
+## Downloader check
+
+For TikTok and YouTube, run the matching command to check that yt-dlp accepts Analyze’s flags. Update yt-dlp if it rejects a flag.
+
+```sh
+yt-dlp --ignore-config --no-plugin-dirs --version
+yt-dlp --ignore-config --no-plugin-dirs --js-runtimes node --remote-components ejs:github --version
+```
+
+For YouTube, check Node.js 22+ or Deno 2.3+ and the [yt-dlp EJS solver](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
 ## Workflow
 
