@@ -49,4 +49,4 @@ Use the absolute path to the `scripts` folder beside this file for `$S`.
 
 - With timed speech, put a contiguous opening excerpt in `hook.spoken`. Use at least three whole words when available from speech lines starting in the first ten seconds, or from the first three speech lines if speech starts later. Without timed speech, describe the opening in `hook.visual` or `hook.text_on_screen`.
 - Use ordered, non-overlapping `m:ss-m:ss` ranges within playback, rounding the end of the clip up to a whole second if needed.
-- The renderer checks recognized numbers in the written analysis against values anywhere in the run, allowing supported rounding and number words. It rejects and names unmatched numbers. The surrounding statement still needs to be checked against the sources.
+- The renderer checks recognized numbers in the written analysis against saved video data, including numbers in text, and metrics derived from that data. It allows supported rounding and number words and rejects and names unmatched numbers. Check the surrounding statement against the sources.

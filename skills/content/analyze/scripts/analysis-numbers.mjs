@@ -32,25 +32,23 @@ export function checkAnalysisNumbers(analysis, videos, measure) {
   const measured = [], rounded = [], problems = [];
   const collect = (value, into = measured) => {
     if (Number.isFinite(value)) into.push(value);
-    else if (value && typeof value === 'object') Object.values(value).forEach((child) => collect(child, into));
+    else if (typeof value === 'string') {
+      for (const { value: number, scale } of numbers(value)) into.push(typeof number === 'string' ? number : number * scale);
+    } else if (value && typeof value === 'object') Object.values(value).forEach((child) => collect(child, into));
   };
   for (const { stats, ...video } of videos) {
     const row = measure({ ...video, stats });
     collect(video);
     for (const [key, value] of Object.entries(stats ?? {})) collect(value, stats.approximate_counts?.includes(key) ? rounded : measured);
     measured.push(row.baseline.posts, row.baseline.median_views, video.transcript?.length, video.frames?.hook?.times?.length, video.frames?.sheet?.times?.length,
-      row.duration_s == null ? null : Math.min(row.duration_s, OPENING_WINDOW_SECONDS),
-      calendarDate(video.upload_date, { platform: true }), calendarDate(video.fetched_at, { platform: true }),
-      Number(video.transcript_note?.match(/\bHTTP (\d{3})\b/)?.[1]));
+      row.duration_s == null ? null : Math.min(row.duration_s, OPENING_WINDOW_SECONDS), calendarDate(video.upload_date, { platform: true }));
     for (const [key, value] of Object.entries(row)) {
       if (Number.isFinite(value)) (row.observations[key === 'plays' ? 'views' : key]?.approximate ? rounded : measured).push(value);
     }
-    const sources = [video.caption, ...(video.transcript ?? []).map(({ text }) => text)].filter((text) => typeof text === 'string');
-    for (const { value, scale } of sources.flatMap(numbers)) measured.push(typeof value === 'string' ? value : value * scale);
   }
 
   const structured = /^(?:date|videos\.[^.]+\.hook\.spoken|videos\.[^.]+\.structure\.\d+\.t|batch\.patterns\.\d+\.videos)$/;
-  // shortcut: Every number in the written analysis must match a run data value, allowing rounding and supported number words. The surrounding sentence is unchecked.
+  // shortcut: Match numbers against saved values (including text) and derived metrics. Check sources for the surrounding claim.
   function visit(value, path = '') {
     if (structured.test(path)) return;
     if (value && typeof value === 'object') {
