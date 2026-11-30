@@ -1,7 +1,7 @@
 # Analyze
 
 [Install Analyze](../../../README.md#install), then ask your agent to analyze one or more public HTTPS video links.
-To find posts first, ask it to list posts from a public creator profile or channel.
+To find posts first, ask it to list posts from a public creator profile or YouTube channel. You can use a YouTube handle, channel ID, `/c/` or `/user/` link, or a legacy channel link such as `youtube.com/NetworkChuck`.
 
 Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
 A hosted agent can receive the frames and text it reads to write the analysis.
@@ -10,7 +10,7 @@ A hosted agent can receive the frames and text it reads to write the analysis.
 
 - **Instagram.** A public profile link lists Reels from the public grid with available views or plays, likes and comments. The grid can omit dates. For an individual Reel, Analyze saves the creator handle and upload date when available. The Reel page or grid can supply the public view or play count. The public Reel fetch supplies no timed captions.
 - **TikTok.** A public profile link ranks up to 30 TikToks by performance against the creator’s usual views when enough posts have usable counts. An individual TikTok can supply views, likes, comments, shares, saves and English captions.
-- **YouTube Shorts.** A public channel link ranks up to 30 Shorts when enough posts have usable durations and view counts. Undated posts can enter the comparison. Scout rows with public views and missing durations have blank comparison scores. If a subtitle download is rate-limited with HTTP 429, Analyze retries without requesting subtitles. Long uploads receive neither a Shorts score nor a Shorts rank.
+- **YouTube Shorts.** Scout ranks up to 30 Shorts from the channel links above when enough posts have usable durations and view counts. Undated posts can enter the comparison. Scout rows with public views and missing durations have blank comparison scores. If a subtitle download is rate-limited with HTTP 429, Analyze retries without requesting subtitles. Long uploads receive neither a Shorts score nor a Shorts rank.
 
 ## What you get
 

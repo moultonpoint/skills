@@ -9,7 +9,7 @@ import { channelCreator, instagramComparison, listingPeers, parseArgs, parseVtt,
   readTranscript, run, speechMetrics } from './fetch.mjs';
 import { check, cheatsheet, csv, load, metrics, render } from './render.mjs';
 import { parseInstagramReel, parseInstagramReels } from './instagram.mjs';
-import { rank } from './scout.mjs';
+import { profileList, rank } from './scout.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'analyze-check-'));
 const tests = new Map(), test = (name, verify, tools = []) => tests.set(name, { verify, tools });
@@ -466,7 +466,10 @@ test('scout-peers', () => {
   assert.equal(rank([...entries, { id: 9, view_count: 199 }], Date.now() / 1000).posts[0].multiple, 1.99);
 
   const shorts = Array.from({ length: 30 }, (_, i) => ({ id: 's' + i, view_count: 100 + i, url: 'https://www.youtube.com/shorts/s' + i }));
-  const scout = cli('scout', ['https://www.youtube.com/@NetworkChuck'], youtubeFixture({}, shorts));
+  assert.equal(profileList('https://www.youtube.com/@NetworkChuck/shorts'), 'https://www.youtube.com/@NetworkChuck/shorts');
+  assert.equal(profileList('https://www.youtube.com/NetworkChuck'), 'https://www.youtube.com/NetworkChuck/shorts');
+  assert.throws(() => profileList(photo.url), /YouTube channel link/);
+  const scout = cli('scout', ['https://www.youtube.com/NetworkChuck'], youtubeFixture({}, shorts));
   ok(scout);
   assert.match(scout.stderr, /YouTube comparison unavailable.*durations/);
   const lines = scout.stdout.trimEnd().split('\n');

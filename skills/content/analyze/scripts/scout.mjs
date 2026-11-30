@@ -9,7 +9,8 @@ import { instagramReels, instagramReelsUrl } from './instagram.mjs';
 export function profileList(url) {
   const host = platform(url), u = new URL(url), seg = u.pathname.split('/').filter(Boolean);
   if (host === 'tiktok.com' && seg.length === 1 && /^@[\w.-]+$/.test(seg[0])) return `https://www.tiktok.com/${seg[0]}`;
-  if (host === 'youtube.com' && (/^@[\w.-]+$/.test(seg[0]) || (['channel', 'c', 'user'].includes(seg[0]) && seg[1])))
+  const vanity = seg.length === 1 && /^[\w.-]+$/.test(seg[0]) && !/^(?:watch|shorts|playlist|live|clip|channel|c|user|feed|results|embed)$/i.test(seg[0]);
+  if (host === 'youtube.com' && (vanity || /^@[\w.-]+$/.test(seg[0]) || (['channel', 'c', 'user'].includes(seg[0]) && seg[1])))
     return `https://www.youtube.com/${seg.slice(0, seg[0].startsWith('@') ? 1 : 2).join('/')}/shorts`;
   if (host === 'instagram.com' && (seg.length === 1 || (seg.length === 2 && seg[1] === 'reels'))) {
     const list = instagramReelsUrl(seg[0]);
