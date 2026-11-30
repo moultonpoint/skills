@@ -268,7 +268,6 @@ test('speech', () => {
   const rolling = parseVtt(`WEBVTT
 
 00:00:00.880 --> 00:00:03.350 align:start position:0%
-
 Okay,<00:00:01.080><c> we</c><00:00:01.160><c> made</c><00:00:01.320><c> it</c><00:00:01.440><c> to</c><00:00:01.960><c> Def</c><00:00:02.120><c> Con,</c><00:00:02.760><c> but</c><00:00:03.040><c> we</c><00:00:03.160><c> got</c>
 
 00:00:03.350 --> 00:00:03.360 align:start position:0%
