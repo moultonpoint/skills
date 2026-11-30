@@ -539,7 +539,7 @@ async function build(url, dir, { keep, transcribe, pages }, grids) {
   const video = {
     url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
     creator_handle: creatorHandle(info),
-    upload_date: calendarDate(reelId ? utcDate(info.timestamp) ?? gridDate : info.upload_date, { platform: true }),
+    upload_date: calendarDate(reelId ? utcDate(info.timestamp) : info.upload_date, { platform: true }) ?? calendarDate(gridDate, { platform: true }),
     duration: playback, media_duration: media.duration,
     media_width: media.width, media_height: media.height, caption: info.description || info.title,
     stats: { views: v, likes: numberFrom(likes, 'count'), comments: numberFrom(comments, 'count'),
