@@ -118,7 +118,7 @@ export function framedShots(cuts, duration, times) {
 
 export function parseVtt(text) {
   const cues = [], said = [];
-  let prevEnd = 0, previousTimed = false;
+  let prevEnd = 0, previousTimed = false, display, replay = false;
   const ts = (s) => s.replace(',', '.').split(':').reduce((a, p) => a * 60 + Number(p), 0);
   for (const block of text.replace(/\r/g, '').split(/\n\n+/)) {
     const lines = block.split('\n');
@@ -126,13 +126,15 @@ export function parseVtt(text) {
     if (i < 0) continue;
     const [a, b] = lines[i].split('-->').map((s) => ts(s.trim().split(' ')[0]));
     const body = lines.slice(i + 1), timed = body.some((line) => /<\d{2}:\d{2}(?::\d{2})?\.\d{3}>/.test(line));
-    let w = body.map(clean).join(' ').split(' ').filter(Boolean);
-    if (!w.length || !Number.isFinite(a) || !Number.isFinite(b) || b < a) continue;
+    const shown = body.map(clean).filter(Boolean);
+    if (!shown.length || !Number.isFinite(a) || !Number.isFinite(b) || b < a) continue;
     const prev = cues.at(-1);
-    const overlap = a < prevEnd;
-    // Overlapping cues or inline word timestamps can identify rolling captions.
-    // Consecutive ordinary subtitle cues may contain genuine repeated speech.
-    if (!prev || a - prevEnd > 0.5 || !(overlap || timed || previousTimed)) said.length = 0;
+    // YouTube replays the last display for 10 ms before carrying it into the next cue.
+    const carry = replay && a === prevEnd && shown.length > 1 && shown[0] === display;
+    replay = a === prevEnd && shown.length === 1 && shown[0] === display && Math.abs(b - a - 0.01) < 0.001;
+    display = shown.at(-1);
+    let w = shown.slice(carry ? 1 : 0).join(' ').split(' ');
+    if (!prev || carry || a - prevEnd > 0.5 || !(replay || a < prevEnd || timed || previousTimed)) said.length = 0;
     else {
       let k = Math.min(w.length, said.length);
       while (k > 0 && said.slice(-k).join(' ') !== w.slice(0, k).join(' ')) k--;
@@ -164,11 +166,13 @@ export function wordsToLines(words) {
 }
 
 const stage = /\s*(?:(?:(?:background|upbeat|soft|dramatic|instrumental|tense|ominous|gentle|classical|cheerful|ambient|sad|slow|fast) )?music(?: playing| fades? (?:in|out))?|applause|clapping|laugh(?:s|ter|ing)?|cheering|sighs?|gasps?|silence|inaudible|crosstalk|sound effects?|beep(?:s|ing)?)\s*/i;
-const stageCue = new RegExp(String.raw`\[[^\]\r\n]*\]|\(${stage.source}\)|[♪♫]+`, 'gi');
+const stageCue = new RegExp(String.raw`\[[^\[\]]*\]|\(${stage.source}\)|[♪♫]+`, 'gi');
 
 export function spokenLines(transcript, duration = Infinity) {
-  return transcript.flatMap(({ text, start, end }) => {
-    const spoken = String(text ?? '').replace(stageCue, ' ').trim();
+  const speech = transcript.map(({ text }) => String(text ?? '').replace(/\s+/g, ' ')).join('\n')
+    .replace(stageCue, (cue) => cue.replace(/[^\n]+/g, ' ')).split('\n');
+  return transcript.flatMap(({ start, end }, i) => {
+    const spoken = speech[i].trim();
     const words = spoken.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
     if (!words || numberFrom(start, 'time') == null || numberFrom(end, 'time') == null || start >= duration || end < start) return [];
     return [{ text: spoken, start, end: Math.min(end, duration), words }];

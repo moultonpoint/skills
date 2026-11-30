@@ -259,6 +259,39 @@ test('speech', () => {
   const speech = { start: 2, end: 4, text: 'yes (I mean it) [keys rattle]' };
   assert.deepEqual(speechMetrics([noise, speech, { ...noise, start: 4, end: 6 }], null, null, 4),
     { words: 4, speech_span: { start: 2, end: 4 }, wpm: 120 });
+  const split = ['Hello', '[door', 'slams]', 'world'].map((text, i) => ({ text, start: 1 + i * 0.75, end: 1.75 + i * 0.75 }));
+  const pace = { words: 2, speech_span: { start: 1, end: 4 }, wpm: 40 };
+  assert.deepEqual(speechMetrics(split, 4), pace);
+  assert.deepEqual(speechMetrics([], 4, split.map(({ text, ...timing }) => ({ w: text, ...timing }))), pace);
+  // Cleaned display text and exact cue boundaries from the YouTube audit.
+  const lines = ["Okay, we made it to Def Con, but we got", "lost. So, I don't know where we are.", "We're like so far from where we got to"];
+  const rolling = parseVtt(`WEBVTT
+
+00:00:00.880 --> 00:00:03.350
+${lines[0]}
+
+00:00:03.350 --> 00:00:03.360
+${lines[0]}
+
+00:00:03.360 --> 00:00:04.870
+${lines[0]}
+${lines[1]}
+
+00:00:04.870 --> 00:00:04.880
+${lines[1]}
+
+00:00:04.880 --> 00:00:06.190
+${lines[1]}
+${lines[2]}
+
+00:00:06.190 --> 00:00:06.200
+${lines[2]}
+
+00:00:06.200 --> 00:00:10.790
+${lines[2]}
+be.`);
+  assert.deepEqual(rolling.map(({ text }) => text), [...lines, 'be.']);
+  assert.deepEqual(speechMetrics(rolling, 10.79), { words: 28, speech_span: { start: 0.88, end: 10.79 }, wpm: 170 });
   assert.deepEqual(check(analysis('clip'), [{ ...photo, transcript: [noise] }]), []);
 });
 
