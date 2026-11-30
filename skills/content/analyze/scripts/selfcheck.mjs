@@ -304,8 +304,8 @@ test('local-transcriber', () => {
   assert.deepEqual(transcript_words, words);
   assert.deepEqual(speechMetrics(transcript, 4, transcript_words).speech_span, { start: 0.95, end: 1.64 });
   set(words.toReversed());
-  assert.throws(() => readTranscript(dir, 'unused.mp4', adapter),
-    (error) => error.message === 'Local transcription failed' && error.cause?.message.startsWith('invalid transcriber output'));
+  assert.deepEqual(readTranscript(dir, 'unused.mp4', adapter),
+    { transcript: [], transcript_source: 'none: local transcription failed' });
 });
 
 test('numbers', () => {
@@ -430,25 +430,30 @@ test('retry-failures', () => {
   const transcription = cli('fetch', [mixedDir, photo.url, first, '--transcribe', adapter], youtubeFixture({
     [photo.url]: { id: 'clip', file, captions: transcript }, [first]: { id: 'first', file },
   }));
-  assert.equal(transcription.status, 3, transcription.stderr);
-  assert.ok(transcription.stderr.includes(adapter));
-  const an = analysis('clip');
+  ok(transcription);
+  assert.equal(transcription.stdout.match(/local transcription failed/g)?.length, 1);
+  assert.equal(json(mixedDir, 'clip/video.json').transcript_source, 'platform captions');
+  assert.deepEqual(json(mixedDir, 'fetch-results.json').map(({ status }) => status), ['ok', 'ok']);
+  const an = analysis('clip', 'first');
   an.videos.clip = { ...visual, hook: { spoken: 'See my desk' } };
   write(mixedDir, 'analysis.json', an);
   ok(cli('render', [mixedDir]));
-  for (const name of ['fetch-results.json', 'report.html', 'metrics.csv']) {
-    const exported = fs.readFileSync(path.join(mixedDir, name), 'utf8');
-    assert.ok(!exported.includes(adapter), name);
-    assert.match(exported, /Local transcription failed/);
+  const report = fs.readFileSync(path.join(mixedDir, 'report.html'), 'utf8');
+  assert.ok(!report.includes(adapter));
+  assert.match(report, /Local transcription failed/);
+  const missingEngines = ["execFileSync('whisper-selfcheck-missing')"];
+  if (process.platform !== 'win32') missingEngines.push("execFileSync('/bin/sh', ['-c', 'exec whisper-selfcheck-missing'])");
+  for (const invocation of missingEngines) {
+    fs.writeFileSync(adapter, `import { execFileSync } from 'node:child_process'; ${invocation};`);
+    const noEngine = cli('fetch', [mixedDir, first, '--replace', '--transcribe', adapter], youtubeFixture({ [first]: { id: 'first', file } }));
+    ok(noEngine);
+    assert.equal(noEngine.stdout.match(/local transcription failed/g)?.length, 1);
+    assert.equal(noEngine.stderr, '');
+    const saved = json(mixedDir, 'first/video.json');
+    assert.deepEqual([saved.transcript, saved.words, saved.wpm], [[], null, null]);
+    assert.match(saved.transcript_note, /Local transcription failed/);
+    for (const name of ['hook.jpg', 'sheet.jpg']) assert.ok(fs.statSync(path.join(mixedDir, 'first', name)).size > 0);
   }
-  fs.writeFileSync(adapter, "import { execFileSync } from 'node:child_process'; execFileSync('whisper-selfcheck-missing');");
-  const noEngine = cli('fetch', [mixedDir, first, '--transcribe', adapter], youtubeFixture({ [first]: { id: 'first', file } }));
-  ok(noEngine);
-  assert.match(noEngine.stdout, /no local transcriber found/);
-  const saved = json(mixedDir, 'first/video.json');
-  assert.deepEqual([saved.transcript, saved.words, saved.wpm], [[], null, null]);
-  assert.match(saved.transcript_note, /found no local transcriber/);
-  for (const file of ['hook.jpg', 'sheet.jpg']) assert.ok(fs.existsSync(path.join(mixedDir, 'first', file)));
 }, mediaTools);
 
 test('trust-boundaries', () => {

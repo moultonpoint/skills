@@ -490,11 +490,9 @@ export function readTranscript(dir, media, transcribe) {
     const { words } = JSON.parse(fs.readFileSync(output, 'utf8'));
     if (!validWordTimings(words)) throw new Error('invalid transcriber output: expected ordered timestamped words');
     return { transcript: wordsToLines(words), transcript_words: words, transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
-  } catch (cause) {
-    if (/\bspawn(?:Sync)? [^\r\n]+ ENOENT\b/.test(cause.message))
-      return { transcript: [], transcript_source: 'none: no local transcriber found' };
-    throw new Error('Local transcription failed', { cause });
-  } finally { fs.rmSync(output, { force: true }); }
+  } catch {
+    return { transcript: [], transcript_source: 'none: local transcription failed' };
+  } finally { fs.rmSync(output, { force: true, recursive: true }); }
 }
 
 const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
@@ -529,8 +527,8 @@ async function build(url, dir, { keep, transcribe, pages }, grids) {
     ? { info: await downloadInstagramReel(pages.get(reelId), output), media: output }
     : downloadWithYtDlp(url, dir);
   const { transcript, transcript_source, transcript_words } = readTranscript(dir, mp4, transcribe);
-  const noEngine = transcript_source === 'none: no local transcriber found';
-  const transcript_note = [captionNote, noEngine && 'Analyze found no local transcriber.'].filter(Boolean).join(' ') || undefined;
+  const localFailed = transcript_source === 'none: local transcription failed';
+  const transcript_note = [captionNote, localFailed && 'Local transcription failed.'].filter(Boolean).join(' ') || undefined;
 
   const media = probeMedia(mp4);
   const platformDuration = numberFrom(info.duration, 'duration');
@@ -552,7 +550,7 @@ async function build(url, dir, { keep, transcribe, pages }, grids) {
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
     baseline: usual, promo_signals: promoSignals(info.description || info.title),
     shots: { count: cuts.length + 1, avg_len_s: +(playback / (cuts.length + 1)).toFixed(2), cuts },
-    frames: fr, transcript_source: !transcript.length && captionNote && !noEngine ? `none: ${captionNote}` : transcript_source,
+    frames: fr, transcript_source: !transcript.length && captionNote && !localFailed ? `none: ${captionNote}` : transcript_source,
     transcript_note, transcript, transcript_words, ...speechMetrics(transcript, media.duration, transcript_words, playback),
   };
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
