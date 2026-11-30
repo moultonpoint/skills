@@ -1,44 +1,147 @@
 #!/usr/bin/env node
-// node fetch.mjs <outDir> <url> [url...] [options]; see ../SKILL.md
-// Per video, writes <outDir>/<id>/: video.json (stats, transcript, shot cuts), hook.jpg (first 3 s), sheet.jpg (whole video).
-// The mp4 is only needed for frames and is deleted afterwards unless --keep.
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { downloadInstagramReel, instagramReels, instagramReelsUrl, readInstagramReel, utcDate } from './instagram.mjs';
 
+const updateDownloader = 'yt-dlp rejected a downloader flag. Please update yt-dlp.';
 export function run(cmd, args, { stderr = false } = {}) {
   const result = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
   if (result.error?.code === 'ENOENT') throw new Error(`${cmd} not found; install it`);
   if (result.error) throw result.error;
+  if (cmd === 'yt-dlp' && result.status === 2 && /\bno such option\b/i.test(result.stderr)) throw new Error(updateDownloader);
   if (result.status !== 0) throw new Error(`${cmd}: ${result.stderr.trim() || 'process failed'}`);
   return stderr ? result.stderr : result.stdout;
 }
 
+const supportedHost = /^(?:(?:www|m|vm|vt)\.)?(tiktok\.com|youtube\.com|youtu\.be|instagram\.com)$/;
+export function platform(url) {
+  const u = URL.canParse(url) && new URL(url);
+  if (!u || /[\\\s]/.test(url) || !url.startsWith('https://') || u.protocol !== 'https:' || u.username || u.password || u.port || !supportedHost.test(u.hostname))
+    throw new Error(`expected a supported HTTPS video URL: ${url}`);
+  return u.hostname.match(supportedHost)[1];
+}
+
+function publicLink(input) {
+  const host = platform(input), url = new URL(input);
+  url.pathname = url.pathname.replace(/\/+$/, '');
+  const youtubeId = host === 'youtu.be' ? url.pathname.slice(1)
+    : host === 'youtube.com' && (url.pathname.match(/^\/shorts\/([\w-]+)$/)?.[1] ?? url.searchParams.get('v'));
+  if (youtubeId && /^[\w-]+$/.test(youtubeId)) return 'https://www.youtube.com/watch?v=' + youtubeId;
+  url.search = '';
+  url.hash = '';
+  if (host !== 'youtu.be' && [host, 'm.' + host].includes(url.hostname)) url.hostname = 'www.' + host;
+  return url.href;
+}
+
+function downloaderArgs(options, url) {
+  if (options.some((arg) => /^--(?:no-)?cookies?(?:[-=]|$)/i.test(arg))) throw new Error('cookie options are forbidden');
+  const host = platform(url);
+  const youtube = host === 'youtube.com' || host === 'youtu.be';
+  return ['--ignore-config', '--no-plugin-dirs', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
+    ...options,
+    '--', new URL(url).href];
+}
+
+const publicTransport = (url, options) => run('yt-dlp', downloaderArgs(options, url));
+const instagramReelId = (url) => platform(url) === 'instagram.com' && new URL(url).pathname.match(/^\/reel\/([\w-]+)\/?$/)?.[1];
+
+const NUMBER_FIELDS = {
+  count: [0, 100e9, true],
+  medianCount: [0, 100e9],
+  posts: [0, 30, true],
+  duration: [0.001, 86400],
+  time: [0, 86400],
+  wpm: [1, 1000],
+  timestamp: [1, 4102444799, true],
+};
+
+export function numberFrom(value, kind) {
+  const [min, max, integer] = NUMBER_FIELDS[kind];
+  return Number.isFinite(value) && value >= min && value <= max
+    && (!integer || Number.isSafeInteger(value)) ? value : null;
+}
+
+export function calendarDate(value, { platform = false } = {}) {
+  if (typeof value !== 'string') return null;
+  const date = value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || (platform && (date < '2005-01-01' || date > '2099-12-31'))) return null;
+  const timestamp = Date.parse(date);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === date ? date : null;
+}
+
+const YOUTUBE_SHORT_MAX_SECONDS = 180;
+export const MIN_COMPARISON_PEERS = 5;
+
+export function shortPlayback({ duration, width, height }) {
+  return numberFrom(duration, 'duration') != null && duration <= YOUTUBE_SHORT_MAX_SECONDS
+    && Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && width <= height;
+}
+
+export function viewMultiple(views, median) {
+  return numberFrom(views, 'count') != null && numberFrom(median, 'medianCount') > 0 ? views / median : null;
+}
+
+export const playbackDuration = (video) => numberFrom(video.media_duration, 'duration') ?? numberFrom(video.duration, 'duration');
+
+export function viewCount(video, field = 'views') {
+  const value = numberFrom(video.stats?.[field], 'count');
+  return value == null ? null : { value, approximate: video.stats?.approximate_counts?.includes(field) === true };
+}
+
+export const tinyMultiple = (multiple) => multiple > 0 && multiple < 0.01 ? '<0.01' : null;
+
+export function shotEvidence(video) {
+  const duration = playbackDuration(video), cuts = video.shots?.cuts;
+  if (!duration || !Array.isArray(cuts) || !cuts.every((time, i) => numberFrom(time, 'time') != null
+    && time > (cuts[i - 1] ?? 0) && time < duration)) return { cuts: null, shots: null, average: null };
+  return { cuts, shots: cuts.length + 1, average: duration / (cuts.length + 1) };
+}
+
+export function frameEvidence(video, kind) {
+  const frames = video.frames?.[kind], duration = playbackDuration(video);
+  const times = frames?.times, max = kind === 'hook' ? 6 : 48;
+  if (kind === 'sheet' && frames?.presentation_timestamps !== true) return null;
+  return duration && Array.isArray(times) && times.length && times.length <= max
+    && times.every((time, i) => numberFrom(time, 'time') != null
+      && time < duration && time >= (times[i - 1] ?? 0)) ? times : null;
+}
+
+export function framedShots(cuts, duration, times) {
+  if (!cuts || !times || !duration) return null;
+  const edges = [0, ...cuts, duration];
+  return edges.slice(0, -1).filter((edge, i) => times.some((time) => time >= edge && time < edges[i + 1])).length;
+}
+
 export function parseVtt(text) {
   const cues = [], said = [];
-  let prevEnd = 0;
+  let prevEnd = 0, previousTimed = false, display, replay = false;
   const ts = (s) => s.replace(',', '.').split(':').reduce((a, p) => a * 60 + Number(p), 0);
   for (const block of text.replace(/\r/g, '').split(/\n\n+/)) {
     const lines = block.split('\n');
     const i = lines.findIndex((l) => l.includes('-->'));
     if (i < 0) continue;
     const [a, b] = lines[i].split('-->').map((s) => ts(s.trim().split(' ')[0]));
-    let w = lines.slice(i + 1).map(clean).join(' ').split(' ').filter(Boolean);
-    if (!w.length || !Number.isFinite(a) || !Number.isFinite(b) || b < a) continue;
+    const body = lines.slice(i + 1), timed = body.some((line) => /<\d{2}:\d{2}(?::\d{2})?\.\d{3}>/.test(line));
+    const shown = body.map(clean).filter(Boolean);
+    if (!shown.length || !Number.isFinite(a) || !Number.isFinite(b) || b < a) continue;
     const prev = cues.at(-1);
-    // Rolling captions (YouTube) repeat the words already shown, a whole line or a word-by-word build.
-    // For a cue that starts where the last one ended, drop its longest prefix that repeats the words said since the
-    // last pause (a gap over 0.5 s starts a new run, so speech after a silence is never matched against older words).
-    // shortcut: a genuine repeat right at a cue boundary ("no / no way") loses one copy; rare, accept it.
-    if (!prev || a - prevEnd > 0.5) said.length = 0;
+    // YouTube replays the last display for 10 ms before carrying it into the next cue.
+    const carry = replay && a === prevEnd && shown.length > 1 && shown[0] === display;
+    replay = a === prevEnd && shown.length === 1 && shown[0] === display && Math.abs(b - a - 0.01) < 0.001;
+    display = shown.at(-1);
+    let w = shown.slice(carry ? 1 : 0).join(' ').split(' ');
+    if (!prev || carry || a - prevEnd > 0.5 || !(replay || a < prevEnd || timed || previousTimed)) said.length = 0;
     else {
       let k = Math.min(w.length, said.length);
       while (k > 0 && said.slice(-k).join(' ') !== w.slice(0, k).join(' ')) k--;
       w = w.slice(k);
-      if (!w.length) { prev.end = Math.max(prev.end, +b.toFixed(2)); prevEnd = Math.max(prevEnd, b); continue; }
+      if (!w.length) { previousTimed = timed; prev.end = Math.max(prev.end, +b.toFixed(2)); prevEnd = Math.max(prevEnd, b); continue; }
     }
     said.push(...w);
+    previousTimed = timed;
     prevEnd = b; // unrounded, so the 0.5 s gap test isn't skewed by display rounding
     cues.push({ start: +a.toFixed(2), end: +b.toFixed(2), text: w.join(' ') });
   }
@@ -55,78 +158,166 @@ export function wordsToLines(words) {
   const out = [];
   for (const w of words) {
     const cur = out.at(-1);
-    if (cur && w.start - cur.end < 0.5 && cur.n < 8) { cur.text += ' ' + w.w.trim(); cur.end = w.end; cur.n++; }
+    if (cur && w.start - cur.end < 0.5 && cur.n < 8) { cur.text += ' ' + w.w.trim(); cur.end = Math.max(cur.end, w.end); cur.n++; }
     else out.push({ start: w.start, end: w.end, text: w.w.trim(), n: 1 });
   }
   return out.map(({ n, ...l }) => l);
 }
 
-function shotCuts(mp4) {
-  // A 0.2 threshold catches cuts that change only one pane of a split layout.
-  const log = run('ffmpeg', ['-hide_banner', '-i', mp4, '-vf', "select='gt(scene,0.2)',showinfo", '-an', '-f', 'null', '-'], { stderr: true });
-  return [...log.matchAll(/pts_time:([\d.]+)/g)].map((m) => +(+m[1]).toFixed(2));
+const stage = /\s*(?:(?:(?:background|upbeat|soft|dramatic|instrumental|tense|ominous|gentle|classical|cheerful|ambient|sad|slow|fast) )?music(?: playing| fades? (?:in|out))?|applause|clapping|laugh(?:s|ter|ing)?|cheering|sighs?|gasps?|silence|inaudible|crosstalk|sound effects?|beep(?:s|ing)?)\s*/i;
+const stageCue = new RegExp(String.raw`\[[^\[\]]*\]|\(${stage.source}\)|[♪♫]+`, 'gi');
+
+export function spokenLines(transcript, duration = Infinity) {
+  const speech = transcript.map(({ text }) => String(text ?? '').replace(/\s+/g, ' ')).join('\n')
+    .replace(stageCue, (cue) => cue.replace(/[^\n]+/g, ' ')).split('\n');
+  return transcript.flatMap(({ start, end }, i) => {
+    const spoken = speech[i].trim();
+    const words = spoken.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+    if (!words || numberFrom(start, 'time') == null || numberFrom(end, 'time') == null || start >= duration || end < start) return [];
+    return [{ text: spoken, start, end: Math.min(end, duration), words }];
+  });
+}
+
+export function validWordTimings(words) {
+  return Array.isArray(words) && words.every((word, i) => typeof word?.w === 'string' && word.w.trim()
+    && numberFrom(word.start, 'time') != null
+    && numberFrom(word.end, 'time') != null
+    && word.end >= word.start && (!i || word.start >= words[i - 1].start));
+}
+
+export function speechMetrics(transcript, mediaDuration, wordTimings, cutoff = mediaDuration) {
+  const source = validWordTimings(wordTimings) ? wordTimings.map(({ w, start, end }) => ({ text: w, start, end })) : transcript;
+  const lines = spokenLines(source, cutoff ?? Infinity);
+  if (!lines.length) return { words: null, speech_span: null, wpm: null };
+  const words = lines.reduce((total, line) => total + line.words, 0);
+  const start = Math.min(...lines.map((line) => line.start)), end = Math.max(...lines.map((line) => line.end));
+  const speech_span = end > start ? { start, end } : null;
+  // Legacy metadata duration can disagree with the physical clip. Do not use it to trim captions into a pace.
+  const canMeasure = speech_span && (mediaDuration != null || !spokenLines(source).some((line) => line.end > cutoff));
+  return { words, speech_span, wpm: canMeasure ? numberFrom(Math.round(words * 60 / (end - start)), 'wpm') : null };
+}
+
+const ptsSeconds = (time, start) => +(time - start).toFixed(6);
+
+function probeMedia(mp4) {
+  const { format, streams } = JSON.parse(run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'format=start_time,duration:stream=width,height', '-of', 'json', mp4]));
+  const reported = Number(format?.duration);
+  return { start: Number(format?.start_time) || 0, duration: numberFrom(reported, 'duration'),
+    width: streams?.[0]?.width, height: streams?.[0]?.height };
+}
+
+function shotCuts(mp4, start) {
+  // Use decoded presentation ticks for comparison with opening frames. showinfo's pts_time loses precision on longer clips.
+  const log = run('ffmpeg', ['-hide_banner', '-copyts', '-i', mp4, '-map', '0:v:0',
+    '-vf', "select='gt(scene,0.2)',showinfo", '-an', '-f', 'null', '-'], { stderr: true });
+  const timeBase = /config in time_base: (\d+)\/(\d+)/.exec(log);
+  if (!timeBase) return [];
+  return [...log.matchAll(/\bpts:\s*(-?\d+)\s+pts_time:/g)]
+    .map((m) => ptsSeconds(Number(m[1]) * Number(timeBase[1]) / Number(timeBase[2]), start))
+    .filter((time) => time > 0);
 }
 
 // Sheet times: the middle of every shot, plus one every 4 s inside long shots; at most 48, spread evenly
 // (past 48, some short shots get no frame; the report says so).
-export function sheetTimes(cuts, dur, max = 48) {
+export const OPENING_WINDOW_SECONDS = 3;
+
+function sheetTimes(cuts, dur) {
+  const max = 48;
   const edges = [0, ...cuts, dur], t = [];
   for (let i = 0; i + 1 < edges.length; i++) {
     const [a, b] = [edges[i], edges[i + 1]], n = Math.max(1, Math.round((b - a) / 4));
-    for (let k = 0; k < n; k++) t.push(+(a + ((k + 0.5) * (b - a)) / n).toFixed(2));
+    for (let k = 0; k < n; k++) t.push(a + ((k + 0.5) * (b - a)) / n);
   }
   return t.length <= max ? t : Array.from({ length: max }, (_, i) => t[Math.round((i * (t.length - 1)) / (max - 1))]);
 }
 
-function frames(mp4, cuts, dur, dir) {
-  // shortcut: drawtext needs ffmpeg built with freetype; frame times are listed in video.json instead.
-  run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-t', '3', '-vf', 'fps=2,scale=240:-2,tile=6x1', '-frames:v', '1', path.join(dir, 'hook.jpg')]);
-  const times = sheetTimes(cuts, dur), fd = fs.mkdtempSync(path.join(dir, '.f-'));
-  // A seek within the last ~0.3 s can land past the final frame and write nothing; clamp it.
-  times.forEach((t, i) => run('ffmpeg', ['-loglevel', 'error', '-y', '-ss', String(Math.min(t, Math.max(0, dur - 0.3))), '-i', mp4, '-frames:v', '1', '-vf', 'scale=240:-2', path.join(fd, `${String(i).padStart(3, '0')}.jpg`)]));
-  const cols = 8, rows = Math.ceil(times.length / cols);
-  run('ffmpeg', ['-loglevel', 'error', '-y', '-i', path.join(fd, '%03d.jpg'), '-vf', `tile=${cols}x${rows}`, '-frames:v', '1', path.join(dir, 'sheet.jpg')]);
-  fs.rmSync(fd, { recursive: true });
-  return { hook: { every_s: 0.5, frames: 6 }, sheet: { cols, times } };
+function nearestFrame(times, target, start, end) {
+  let best, distance = Infinity;
+  for (const [index, time] of times.entries()) {
+    if (!(time >= start && time < end)) continue;
+    const delta = Math.abs(Math.round((time - target) * 1e6));
+    if (delta < distance) { best = { index, time }; distance = delta; }
+  }
+  return best;
 }
 
-// The creator's normal: median views of their other recent posts. Zeros are missing data (TikTok's list
-// sometimes returns 0 for a real video) and posts under 3 days old are still collecting views.
-export function baselineStats(entries, targetId, nowSec, views) {
-  // YouTube Shorts list entries have no timestamp: keep them, the under-3-days filter just can't apply.
-  const ok = entries.filter((e) => String(e.id) !== String(targetId) && e.view_count > 0 && !(e.timestamp && nowSec - e.timestamp < 3 * 86400));
-  if (ok.length < 5) return null;
-  const med = (xs) => { const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-  const mv = med(ok.map((e) => e.view_count));
-  // A rate needs at least 5 posts that report the count; missing counts stay missing, not 0%.
-  const rate = (k, dp) => { const xs = ok.filter((e) => typeof e[k] === 'number'); return xs.length >= 5 ? +med(xs.map((e) => (100 * e[k]) / e.view_count)).toFixed(dp) : null; };
-  const dated = ok.filter((e) => e.timestamp), durs = ok.filter((e) => e.duration > 0).map((e) => e.duration);
-  const times = entries.map((e) => e.timestamp).filter(Number.isFinite), span = (Math.max(...times) - Math.min(...times)) / (7 * 86400);
-  const url = (e) => [e.webpage_url, e.url].find((u) => /^https:\/\//.test(String(u))) ?? null;
-  return { posts: ok.length, median_views: mv, median_like_pct: rate('like_count', 2),
-    multiple: views ? +(views / mv).toFixed(2) : null, from: dated.length ? new Date(Math.min(...dated.map((e) => e.timestamp)) * 1000).toISOString().slice(0, 10) : null,
-    median_comment_pct: rate('comment_count', 3), median_share_pct: rate('repost_count', 3), median_save_pct: rate('save_count', 3),
-    median_duration_s: durs.length >= 5 ? med(durs) : null,
-    posts_per_week: times.length >= 5 && span > 0 ? +((times.length - 1) / span).toFixed(1) : null,
-    // The creator's other recent hits (2x their median or more): a free outlier list for ideas.
-    outliers: ok.filter((e) => e.view_count >= 2 * mv).sort((a, b) => b.view_count - a.view_count).slice(0, 5)
-      .map((e) => ({ id: String(e.id), title: String(e.title || e.description || '').slice(0, 160), url: url(e), views: e.view_count, multiple: +(e.view_count / mv).toFixed(2),
-        date: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 10) : null })) };
+export function nearestOpeningFrames(times, duration) {
+  const picks = [];
+  for (let target = 0; target < Math.min(duration, OPENING_WINDOW_SECONDS); target += 0.5) {
+    const pick = nearestFrame(times, target, 0, duration);
+    if (pick) picks.push(pick);
+  }
+  return picks;
 }
 
-const supportedHost = /^(?:(?:www|m|vm|vt)\.)?(tiktok\.com|youtube\.com|youtu\.be|instagram\.com)$/;
-export function platform(url) {
-  const u = URL.canParse(url) && new URL(url);
-  if (!u || /[\\\s]/.test(url) || !url.startsWith('https://') || u.protocol !== 'https:' || u.username || u.password || u.port || !supportedHost.test(u.hostname))
-    throw new Error(`expected a supported HTTPS video URL: ${url}`);
-  return u.hostname.match(supportedHost)[1];
+function presentationTimes(mp4, start) {
+  const log = run('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'compact=p=1:nk=0', mp4]);
+  return log.split('\n').filter((line) => /^frame(?:\||$)/.test(line)).map((line) => {
+    const value = line.match(/\bbest_effort_timestamp_time=([^|]+)/)?.[1];
+    return ptsSeconds(Number(value), start);
+  });
 }
 
-export function downloaderArgs(options, url, cookies) {
-  const host = platform(url);
-  const youtube = host === 'youtube.com' || host === 'youtu.be';
-  return ['--ignore-config', ...(youtube ? ['--js-runtimes', 'node', '--remote-components', 'ejs:github'] : []),
-    ...options, ...(cookies ? ['--cookies-from-browser', cookies] : []), '--', new URL(url).href];
+function writeFrameTiles(mp4, picks, dir, name, cols) {
+  const rows = Math.ceil(picks.length / cols);
+  const grid = `tile=${cols}x${rows}`;
+  const indices = [...new Set(picks.map((p) => p.index))];
+  const select = `select='${indices.map((i) => `eq(n,${i})`).join('+')}',scale=240:-2`;
+  const out = path.join(dir, name + '.jpg');
+  if (indices.length === picks.length) {
+    run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-map', '0:v:0', '-vf', `${select},${grid}`, '-frames:v', '1', out]);
+  } else {
+    const tmp = fs.mkdtempSync(path.join(dir, '.hook-'));
+    try {
+      const numbered = (prefix, i) => path.join(tmp, `${prefix}-${String(i + 1).padStart(3, '0')}.png`);
+      run('ffmpeg', ['-loglevel', 'error', '-y', '-i', mp4, '-map', '0:v:0', '-vf', select, '-fps_mode', 'passthrough',
+        '-frames:v', String(indices.length), path.join(tmp, 'source-%03d.png')]);
+      for (const [i, p] of picks.entries()) fs.copyFileSync(numbered('source', indices.indexOf(p.index)), numbered('tile', i));
+      run('ffmpeg', ['-loglevel', 'error', '-y', '-i', path.join(tmp, 'tile-%03d.png'), '-vf', grid, '-frames:v', '1', out]);
+    } finally { fs.rmSync(tmp, { recursive: true }); }
+  }
+}
+
+function selectSheetFrames(times, cuts, dur) {
+  const edges = [0, ...cuts, dur];
+  return sheetTimes(cuts, dur).map((target) => {
+    const end = edges.findIndex((edge) => edge > target);
+    return nearestFrame(times, target, edges[end - 1], edges[end]);
+  }).filter(Boolean);
+}
+
+function frames(mp4, cuts, dur, start, dir) {
+  const times = presentationTimes(mp4, start);
+  const opening = nearestOpeningFrames(times, dur);
+  const sheet = selectSheetFrames(times, cuts, dur);
+  if (!opening.length || !sheet.length) throw new Error('no timestamped frames inside playback');
+  writeFrameTiles(mp4, opening, dir, 'hook', 6);
+  writeFrameTiles(mp4, sheet, dir, 'sheet', 8);
+  return { hook: { every_s: 0.5, frames: opening.length, times: opening.map((p) => p.time) },
+    sheet: { cols: 8, times: sheet.map((p) => p.time), presentation_timestamps: true } };
+}
+
+// TikTok uses zero as a missing-count sentinel on its flat list. Instagram reports actual zero plays.
+export const eligiblePeer = (entry, targetId, nowSec, observedZeros) => String(entry.id) !== String(targetId)
+  && numberFrom(entry.view_count, 'count') != null && entry.view_count >= (observedZeros ? 0 : 1)
+  && !freshPost(entry, nowSec);
+
+export function freshPost(entry, nowSec) {
+  const timestamp = numberFrom(entry.timestamp, 'timestamp');
+  return timestamp != null && nowSec - timestamp < 3 * 86400;
+}
+
+export function baselineStats(entries, targetId, nowSec, views, { observedZeros = false } = {}) {
+  const ok = entries.filter((e) => eligiblePeer(e, targetId, nowSec, observedZeros)).slice(0, 30);
+  if (ok.length < MIN_COMPARISON_PEERS) return null;
+  const sorted = ok.map((e) => e.view_count).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median_views = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const dated = ok.map((e) => numberFrom(e.timestamp, 'timestamp')).filter((time) => time != null);
+  return { posts: ok.length, median_views, multiple: viewMultiple(views, median_views),
+    from: dated.length ? new Date(Math.min(...dated) * 1000).toISOString().slice(0, 10) : null };
 }
 
 // The creator's 30 most recent posts from the flat channel list (no downloads). null when there is no list for this platform.
@@ -135,25 +326,124 @@ export function channelUrl(info) {
     : info.extractor_key === 'Youtube' && info.channel_url ? `${info.channel_url}/shorts` : null;
 }
 
-export function channelEntries(list, cookies) {
-  let best = [];
+export function creatorHandle(info) {
+  switch (info.extractor_key || info.ie_key) {
+    case 'Instagram':
+      return instagramReelsUrl(info.channel) ? info.channel : null;
+    case 'TikTok':
+      // This extractor's uploader is the author username. Its uploader_id is numeric.
+      return typeof info.uploader === 'string' && /^[\w.]{1,24}$/.test(info.uploader) ? info.uploader : null;
+    case 'Youtube':
+    case 'YoutubeTab':
+      return typeof info.uploader_id === 'string' && /^@[\p{L}\p{N}\p{M}_.·-]+$/u.test(info.uploader_id)
+        ? info.uploader_id.slice(1) : null;
+    default:
+      return null;
+  }
+}
+
+export function channelCreator(info) {
+  if (info.extractor_key !== 'TikTokUser') return creatorHandle(info);
+  // The playlist title can echo the input URL. Match author metadata to the playlist's account ID.
+  const handles = new Set(info.entries?.filter((entry) => entry?.channel_id && entry.channel_id === info.id).map(creatorHandle).filter(Boolean));
+  return handles.size === 1 ? [...handles][0] : null;
+}
+
+export function channelListing(list) {
+  let best = { entries: [], creator_handle: null };
   for (let i = 0; i < 2; i++) { // TikTok's list intermittently zeroes many counts; retry once and keep the fuller answer
     try {
-      const e = JSON.parse(run('yt-dlp', downloaderArgs(['--flat-playlist', '--playlist-items', '1:30', '-J'], list, cookies))).entries || [];
+      const listing = JSON.parse(publicTransport(list, ['--flat-playlist', '--playlist-items', '1:30', '-J']));
+      const entries = listing.entries || [];
       const good = (xs) => xs.filter((x) => x.view_count > 0).length;
-      if (good(e) > good(best)) best = e;
-      if (best.length && good(best) >= 0.8 * best.length) break;
-    } catch { /* retry */ }
+      if (good(entries) > good(best.entries)) best = { entries, creator_handle: channelCreator(listing) };
+      if (best.entries.length && good(best.entries) >= 0.8 * best.entries.length) break;
+    } catch (error) {
+      if (error.message === updateDownloader) throw error;
+    }
   }
   return best;
 }
 
-function baseline(info, cookies) {
+export { YOUTUBE_SHORT_MAX_SECONDS };
+export function listingPeers(entries, platform) {
+  return entries.filter((entry) => entry && (platform !== 'Youtube'
+    || (numberFrom(entry.duration, 'duration') != null && entry.duration <= YOUTUBE_SHORT_MAX_SECONDS && !(entry.width > entry.height))));
+}
+
+function baseline(info, media) {
+  const platform = info.extractor_key;
+  if (platform === 'Youtube' && !shortPlayback(media))
+    return { error: media.duration > YOUTUBE_SHORT_MAX_SECONDS ? 'YouTube video exceeds Shorts length' : 'YouTube Shorts playback was not verified' };
   const list = channelUrl(info);
-  if (!list) return { error: `no channel list for ${info.extractor_key}` };
-  const best = channelEntries(list, cookies);
-  if (!best.length) return { error: 'channel list fetch failed' };
-  return baselineStats(best, info.id, Date.now() / 1000, info.view_count) ?? { error: 'fewer than 5 usable posts' };
+  if (!list) return { error: 'no public comparison list' };
+  const { entries } = channelListing(list);
+  if (!entries.length) return { error: 'channel list fetch failed' };
+  if (platform === 'Youtube' && !entries.some((entry) => entry?.id === info.id)) return { error: 'not confirmed as a YouTube Short' };
+  const usual = baselineStats(listingPeers(entries, platform), info.id, Date.now() / 1000, info.view_count);
+  return usual ? { ...usual, format: platform === 'Youtube' ? 'short' : 'video' } : { error: 'fewer than 5 usable posts' };
+}
+
+function instagramCounts(info, grid, metric) {
+  const hidden = info.hidden_counts || grid?.hidden_counts;
+  const approximate_counts = [];
+  const result = {};
+  for (const [name, field] of [['views', 'view_count'], ['likes', 'like_count'], ['comments', 'comment_count']]) {
+    if (hidden && name !== 'comments') { result[name] = null; continue; }
+    const candidates = name === 'views' ? [grid, info, info.alternate].filter((x) => x && (!metric || x.view_metric === metric))
+      : [info, grid].filter(Boolean);
+    const found = candidates.find((x) => x[field] != null && !x.approximate_counts?.includes(field))
+      ?? candidates.find((x) => x[field] != null);
+    result[name] = found?.[field] ?? null;
+    if (found?.approximate_counts?.includes(field)) approximate_counts.push(name);
+    if (name === 'views' && found) {
+      result.views_source = found.views_source ?? (found === grid ? 'Instagram public Reels grid' : undefined);
+      result.view_metric = found.view_metric;
+    }
+  }
+  return { ...result, ...(approximate_counts.length ? { approximate_counts } : {}) };
+}
+
+export function instagramComparison(info, reels, nowSec) {
+  const reel = reels.find((r) => r.id === info.id);
+  const peers = reels.filter((r) => r.pinned !== true && r.view_count != null && !r.approximate_counts?.includes('view_count'));
+  const primary = instagramCounts(info, reel);
+  const otherMetric = primary.view_metric === 'plays' ? 'views' : 'plays';
+  let fallback;
+  for (const counts of [primary, instagramCounts(info, reel, otherMetric)]) {
+    const metric = counts.view_metric ?? peers[0]?.view_metric;
+    const exactViews = counts.approximate_counts?.includes('views') ? null : counts.views;
+    const usual = baselineStats(peers.filter((r) => r.view_metric === metric), info.id, nowSec, exactViews, { observedZeros: true });
+    const result = { ...counts, gridDate: utcDate(reel?.timestamp), baseline: usual ? {
+      ...usual, format: 'reel', source: 'Instagram public Reels grid', view_metric: metric,
+      ...(usual.median_views === 0 ? { error: 'the median peer view count is zero' }
+        : exactViews == null ? { error: 'exact reel view count unavailable from public sources' } : {}),
+    } : { error: 'fewer than 5 usable peers on the public Reels grid' } };
+    if (usual?.multiple != null) return result;
+    fallback ??= result;
+  }
+  return fallback;
+}
+
+async function viewComparison(info, grids, media, pages) {
+  if (info.extractor_key !== 'Instagram') return { views: info.view_count, likes: info.like_count, comments: info.comment_count, baseline: baseline(info, media) };
+  const list = instagramReelsUrl(info.channel);
+  let lookup = grids.get(list);
+  try {
+    if (!list) throw new Error('creator handle unavailable');
+    if (!lookup || lookup.retry) {
+      lookup = { promise: instagramReels(list), attempts: (lookup?.attempts ?? 0) + 1 };
+      grids.set(list, lookup);
+    }
+    const { reels } = await lookup.promise;
+    const dated = reels.map((r) => ({ ...r, timestamp: r.timestamp ?? pages.get(r.id)?.info?.timestamp }));
+    return instagramComparison(info, dated, Date.now() / 1000);
+  } catch (e) {
+    // The public request pacing still applies. Retry once on the next reel, then report the failure.
+    if (lookup && lookup.attempts < 2 && (e.status >= 500 || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(e.code))) lookup.retry = true;
+    console.error(`Instagram comparison unavailable: ${e.message}`);
+    return { ...instagramCounts(info), baseline: { error: e.status ? `Instagram comparison unavailable: HTTP ${e.status}` : 'Instagram comparison unavailable' } };
+  }
 }
 
 // Caption hints worth a look: disclosure tags or an outbound link. A link alone proves nothing about payment.
@@ -176,10 +466,10 @@ export function commitVideo(tmp, dir, replace) {
   fs.rmSync(backup, { recursive: true });
 }
 
-function one(url, outDir, opts) {
+async function one(url, outDir, opts, grids) {
   const tmp = fs.mkdtempSync(path.join(outDir, '.dl-'));
   try {
-    const video = build(url, tmp, opts);
+    const video = await build(url, tmp, opts, grids);
     commitVideo(tmp, path.join(outDir, video.id), opts.replace);
     return video;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
@@ -193,55 +483,78 @@ export function readTranscript(dir, media, transcribe) {
     const transcript = parseVtt(fs.readFileSync(path.join(dir, f), 'utf8'));
     if (transcript.length) return { transcript, transcript_source: 'platform captions' };
   }
-  // No captions (every Instagram Reel, music-only or non-English videos): keep the frames and stats, describe the hook from the screen.
   if (!transcribe) return { transcript: [], transcript_source: 'none: no English platform captions' };
   const output = path.join(dir, 'transcript-words.json');
-  run(process.execPath, [transcribe, media, output]);
-  const { words } = JSON.parse(fs.readFileSync(output, 'utf8'));
-  if (!Array.isArray(words) || !words.every(x => typeof x?.w === 'string' && x.w.trim() && Number.isFinite(x.start) && Number.isFinite(x.end) && x.end >= x.start))
-    throw new Error('invalid transcriber output: expected timestamped words');
-  fs.unlinkSync(output);
-  return { transcript: wordsToLines(words), transcript_source: 'local transcriber' };
+  try {
+    run(process.execPath, [transcribe, media, output]);
+    const { words } = JSON.parse(fs.readFileSync(output, 'utf8'));
+    if (!validWordTimings(words)) throw new Error('invalid transcriber output: expected ordered timestamped words');
+    return { transcript: wordsToLines(words), transcript_words: words, transcript_source: words.length ? 'local transcriber' : 'none: local transcriber found no words' };
+  } catch {
+    return { transcript: [], transcript_source: 'none: local transcription failed' };
+  } finally { fs.rmSync(output, { force: true, recursive: true }); }
 }
 
-const pctOf = (n, of, dp) => (typeof n === 'number' ? +(100 * n / of).toFixed(dp) : null);
+const captionArgs = ['--write-subs', '--write-auto-subs', '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt'];
 
-function build(url, dir, { keep, cookies, transcribe }) {
-  const args = ['--no-playlist', '--playlist-items', '1', '--write-info-json', '--write-subs', '--write-auto-subs',
-    '--sub-langs', 'en.*,eng.*', '--sub-format', 'vtt/srt', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
+function downloadWithYtDlp(url, dir) {
+  // yt-dlp metadata can include guest cookies. Read it from stdout without writing an info file.
+  const args = ['--no-playlist', '--playlist-items', '1', '--dump-json', '--no-simulate', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
     '-o', path.join(dir, '%(id)s.%(ext)s')];
-  run('yt-dlp', downloaderArgs(args, url, cookies));
-  const files = fs.readdirSync(dir);
-  if (files.filter((f) => f.endsWith('.info.json')).length > 1) throw new Error('this is a profile or playlist link; paste a link to one video');
-  const infoFile = files.find((f) => f.endsWith('.info.json')), media = files.find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
-  if (!infoFile || !media) throw new Error(`yt-dlp gave no ${infoFile ? 'video file' : 'metadata'}`);
-  const info = JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
-  if (info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
+  const youtube = ['youtube.com', 'youtu.be'].includes(platform(url));
+  if (youtube) args.push('--sleep-requests', '1', '--sleep-subtitles', '2');
+  let metadata, transcript_note;
+  try {
+    metadata = publicTransport(url, [...args, ...captionArgs]);
+  } catch (error) {
+    if (!youtube || !/Unable to download video subtitles[^\r\n]*(?:\b429\b|Too Many Requests)/i.test(error.message)) throw error;
+    metadata = publicTransport(url, args);
+    transcript_note = 'YouTube subtitle request returned HTTP 429; some or all English captions are unavailable';
+  }
+  const rows = metadata.trim().split('\n');
+  const media = fs.readdirSync(dir).find((f) => /\.(mp4|webm|mov|mkv)$/.test(f));
+  if (!metadata.trim() || !media) throw new Error(`yt-dlp gave no ${metadata.trim() ? 'video file' : 'metadata'}`);
+  const info = JSON.parse(rows[0]);
+  if (rows.length > 1 || info.playlist_id || info.playlist) throw new Error('this is a profile or playlist link; paste a link to one video');
   if (typeof info.id !== 'string' || !/^[\w-]+$/.test(info.id)) throw new Error(`unexpected video id ${JSON.stringify(info.id)}`); // it becomes a folder name
-  const mp4 = path.join(dir, media);
-  const { transcript, transcript_source } = readTranscript(dir, mp4, transcribe);
+  return { info, media: path.join(dir, media), transcript_note };
+}
 
-  const dur = info.duration || Number(run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp4]));
-  const cuts = shotCuts(mp4);
-  const fr = frames(mp4, cuts, dur, dir);
-  const v = info.view_count || 0;
+async function build(url, dir, { keep, transcribe, pages }, grids) {
+  const reelId = instagramReelId(url);
+  const output = reelId && path.join(dir, `${reelId}.mp4`);
+  const { info, media: mp4, transcript_note: captionNote } = reelId
+    ? { info: await downloadInstagramReel(pages.get(reelId), output), media: output }
+    : downloadWithYtDlp(url, dir);
+  const { transcript, transcript_source, transcript_words } = readTranscript(dir, mp4, transcribe);
+  const localFailed = transcript_source === 'none: local transcription failed';
+  const transcript_note = [captionNote, localFailed && 'Local transcription failed.'].filter(Boolean).join(' ') || undefined;
+
+  const media = probeMedia(mp4);
+  const platformDuration = numberFrom(info.duration, 'duration');
+  const playback = media.duration ?? platformDuration;
+  if (!playback) throw new Error('video duration is unavailable');
+  const cuts = shotCuts(mp4, media.start).filter((time) => time < playback);
+  const fr = frames(mp4, cuts, playback, media.start, dir);
+  const { views, likes, comments, gridDate, baseline: usual, ...countEvidence } = await viewComparison(info, grids, media, pages);
+  const v = numberFrom(views, 'count');
   const video = {
-    // yt-dlp's canonical link drops share-tracking parameters (?igsh=, ?_t=) that identify whoever shared it.
-    url: info.webpage_url || url, id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
-    upload_date: info.upload_date, duration: dur, caption: info.description || info.title,
-    stats: { views: info.view_count, likes: info.like_count, comments: info.comment_count, shares: info.repost_count, saves: info.save_count ?? null },
-    // TikTok rounds big counts (1.1M, 91.1K), so rates and multiples on large videos are approximate.
-    rates: v ? { like_pct: pctOf(info.like_count, v, 2), comment_pct: pctOf(info.comment_count, v, 3), share_pct: pctOf(info.repost_count, v, 3), save_pct: pctOf(info.save_count, v, 3) } : null,
-    followers: info.channel_follower_count ?? null, fetched_at: new Date().toISOString().slice(0, 10),
+    url: publicLink(info.webpage_url || url), id: String(info.id), platform: info.extractor_key, uploader: info.uploader || info.channel, uploader_url: info.uploader_url || info.channel_url,
+    creator_handle: creatorHandle(info),
+    upload_date: calendarDate(reelId ? utcDate(info.timestamp) : info.upload_date, { platform: true }) ?? calendarDate(gridDate, { platform: true }),
+    duration: playback, media_duration: media.duration,
+    media_width: media.width, media_height: media.height, caption: info.description || info.title,
+    stats: { views: v, likes: numberFrom(likes, 'count'), comments: numberFrom(comments, 'count'),
+      ...countEvidence, shares: numberFrom(info.repost_count, 'count'), saves: numberFrom(info.save_count, 'count') },
+    followers: numberFrom(info.channel_follower_count, 'count'), fetched_at: new Date().toISOString().slice(0, 10),
     sound: info.track ? { track: info.track, artist: [].concat(info.artists ?? info.artist ?? []).join(', ') || null } : null,
-    baseline: baseline(info, cookies), promo_signals: promoSignals(info.description || info.title),
-    shots: { count: cuts.length + 1, avg_len_s: +(dur / (cuts.length + 1)).toFixed(2), cuts },
-    frames: fr, transcript_source, transcript,
-    words: transcript.reduce((n, l) => n + l.text.split(/\s+/).length, 0),
+    baseline: usual, promo_signals: promoSignals(info.description || info.title),
+    shots: { count: cuts.length + 1, avg_len_s: +(playback / (cuts.length + 1)).toFixed(2), cuts },
+    frames: fr, transcript_source: !transcript.length && captionNote && !localFailed ? `none: ${captionNote}` : transcript_source,
+    transcript_note, transcript, transcript_words, ...speechMetrics(transcript, media.duration, transcript_words, playback),
   };
-  video.wpm = Math.round(video.words / (dur / 60));
   fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify(video, null, 2));
-  for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt|info\.json)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
+  for (const f of fs.readdirSync(dir)) if (/\.(vtt|srt)$/.test(f) || (!keep && path.join(dir, f) === mp4)) fs.rmSync(path.join(dir, f));
   return video;
 }
 
@@ -251,37 +564,139 @@ export function parseArgs(args) {
     const arg = args[i];
     if (!arg.startsWith('-')) positional.push(arg);
     else if (arg === '--keep' || arg === '--replace') opts[arg.slice(2)] = true;
-    else if (arg === '--cookies-from-browser' || arg === '--transcribe') {
+    else if (arg === '--transcribe') {
       const value = args[++i];
-      if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);
-      if (arg === '--transcribe') {
-        if (!fs.statSync(value, { throwIfNoEntry: false })?.isFile()) throw new Error('--transcribe requires an existing script file');
-        opts.transcribe = path.resolve(value);
-      } else {
-        if (!['chrome', 'firefox', 'safari', 'edge', 'brave'].includes(value)) throw new Error('expected browser chrome, firefox, safari, edge or brave');
-        opts.cookies = value;
-      }
+      if (!value || value.startsWith('-')) throw new Error('--transcribe requires a value');
+      if (!fs.statSync(value, { throwIfNoEntry: false })?.isFile()) throw new Error('--transcribe requires an existing script file');
+      opts.transcribe = path.resolve(value);
     } else throw new Error(`unknown option: ${arg}`);
   }
   const [outDir, ...urls] = positional;
   if (outDir?.includes('%')) throw new Error('the output folder name cannot contain % (yt-dlp and ffmpeg read it as a pattern)');
-  if (!outDir || !urls.length) throw new Error('usage: fetch.mjs <outDir> <url...> [--keep] [--replace] [--cookies-from-browser browser] [--transcribe script]');
+  if (!outDir || !urls.length) throw new Error('usage: fetch.mjs <outDir> <url...> [--keep] [--replace] [--transcribe script]');
   urls.forEach(platform);
   return { outDir, urls, opts };
 }
 
 export const batchStatus = (failed, total) => failed === 0 ? 0 : failed === total ? 1 : 3;
 
-const isMain = () => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url; } catch { return false; } };
-if (isMain()) {
+export const isMain = (url) => { try { return pathToFileURL(fs.realpathSync(process.argv[1])).href === url; } catch { return false; } };
+const reports = ['metrics.csv', 'cheatsheet.html', 'report.html'];
+const exists = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
+const statePath = (dir) => path.join(dir, 'fetch-results.json');
+
+function failureReason(message) {
+  if (message === 'Local transcription failed') return message;
+  const status = /\bHTTP (?:Error )?([45]\d\d)\b/i.exec(message)?.[1];
+  return status ? `Public request failed (HTTP ${status})` : 'Fetch failed';
+}
+
+export function readFetchResults(dir) {
+  if (!exists(statePath(dir))) return [];
+  const attempts = new Map();
+  for (const attempt of JSON.parse(fs.readFileSync(statePath(dir), 'utf8'))) {
+    const url = publicLink(attempt.url);
+    attempts.set(url, { ...attempt, url, id: attempt.id ?? attempts.get(url)?.id,
+      reason: attempt.status === 'failed' ? failureReason(attempt.reason) : undefined });
+  }
+  return [...attempts.values()];
+}
+
+function saveFetchResults(dir, attempts) {
+  const staged = path.join(dir, '.fetch-results-' + randomUUID());
+  try {
+    fs.writeFileSync(staged, JSON.stringify(attempts, null, 2) + '\n', { flag: 'wx' });
+    fs.renameSync(staged, statePath(dir));
+  } finally {
+    fs.rmSync(staged, { force: true });
+  }
+}
+
+// The fetch and render CLIs share this lock so they cannot publish over each other.
+export function lockRun(dir) {
+  const lock = path.join(dir, '.analyze-lock');
+  fs.mkdirSync(lock);
+  return () => fs.rmdirSync(lock);
+}
+
+export function retireReports(dir, previous) {
+  for (const name of reports.toReversed()) {
+    const file = path.join(dir, name), old = exists(file);
+    if (!old) continue;
+    if (old.isDirectory()) throw new Error(name + ' is a directory');
+    previous ??= fs.mkdtempSync(path.join(dir, '.previous-results-'));
+    fs.renameSync(file, path.join(previous, name));
+  }
+}
+
+// Publish or restore the HTML after both sidecars. The caller holds the run lock.
+export function publishReportFiles(dir, contents) {
+  const staged = fs.mkdtempSync(path.join(dir, '.render-')), published = [];
+  let previous;
+  try {
+    for (const name of reports) fs.writeFileSync(path.join(staged, name), contents[name]);
+    if (reports.some((name) => exists(path.join(dir, name)))) {
+      previous = fs.mkdtempSync(path.join(dir, '.previous-results-'));
+      retireReports(dir, previous);
+    }
+    for (const name of reports) {
+      fs.renameSync(path.join(staged, name), path.join(dir, name));
+      published.push(name);
+    }
+  } catch (error) {
+    for (const name of reports) {
+      const saved = previous && path.join(previous, name);
+      if (saved && exists(saved)) fs.renameSync(saved, path.join(dir, name));
+      else if (published.includes(name)) fs.unlinkSync(path.join(dir, name));
+    }
+    if (previous) fs.rmdirSync(previous);
+    throw error;
+  } finally {
+    fs.rmSync(staged, { recursive: true, force: true });
+  }
+}
+
+if (isMain(import.meta.url)) {
   let args;
   try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
   const { outDir, urls, opts } = args;
   fs.mkdirSync(outDir, { recursive: true });
-  let failed = 0;
-  for (const u of urls) {
-    try { const v = one(u, outDir, opts); console.log(`${v.id}\t${v.uploader}\t${v.stats.views} views\t${v.baseline.multiple ?? '?'}x usual\t${v.transcript_source}\t${v.shots.count} shots`); }
-    catch (e) { failed++; console.error(`FAILED ${u}: ${e.message}`); }
+  let unlock;
+  try {
+    unlock = lockRun(outDir);
+    retireReports(outDir);
+    const previous = readFetchResults(outDir);
+    const requested = new Map(urls.map((input) => [publicLink(input), input]));
+    const pending = [...requested.keys()].map((url) => ({ url, id: previous.find((attempt) => attempt.url === url)?.id, status: 'pending' }));
+    const attempts = previous.filter((attempt) => !requested.has(attempt.url)).concat(pending);
+    saveFetchResults(outDir, attempts);
+    const grids = new Map();
+    opts.pages = new Map();
+    for (const { url } of pending) {
+      const id = instagramReelId(url);
+      if (id && !opts.pages.has(id)) opts.pages.set(id, await readInstagramReel(id).catch((error) => ({ error })));
+    }
+    let failed = 0;
+    for (const attempt of pending) {
+      try {
+        const v = await one(requested.get(attempt.url), outDir, opts, grids);
+        Object.assign(attempt, { status: 'ok', id: v.id });
+        const { views, view_metric, approximate_counts } = v.stats;
+        const count = views == null ? '' : (approximate_counts?.includes('views') ? '~' : '') + views + ' ' + (view_metric ?? 'views');
+        const score = v.baseline.multiple == null ? '' : v.baseline.multiple + 'x usual';
+        console.log([v.id, v.uploader, count, score, v.transcript_source, v.shots.count + ' shots'].join('\t'));
+      } catch (error) {
+        failed++;
+        Object.assign(attempt, { status: 'failed', reason: failureReason(error.message) });
+        console.error(`FAILED ${attempt.url}: ${error.message}`, error.cause?.message ?? '');
+      }
+      saveFetchResults(outDir, attempts);
+    }
+    process.exitCode = batchStatus(failed, requested.size);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  } finally {
+    unlock?.();
   }
-  process.exitCode = batchStatus(failed, urls.length);
 }

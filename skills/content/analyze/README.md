@@ -1,55 +1,30 @@
-# analyze
+# Analyze
 
-Paste TikTok, Instagram Reels or YouTube Shorts links into your agent and get one HTML report: the first three seconds frame by frame, the opening line, where every shot cuts, the story beats, and how each video did against its creator's usual views. The downloads and frames stay on your computer, and your agent's model reads them to write the analysis. No account needed.
+[Install Analyze](../../../README.md#install), then ask your agent to analyze one or more public HTTPS video links.
+To find posts first, ask it to list posts from a public creator profile or YouTube channel. You can use a YouTube handle, channel ID, `/c/` or `/user/` link, or a legacy channel link such as `youtube.com/NetworkChuck`.
 
-<p align="center"><img src="../../../.github/assets/report.webp" alt="An analyze report: the first three seconds frame by frame, the opening line, stats and the hook breakdown." width="820"></p>
+Analyze visits public pages anonymously. yt-dlp can use site-issued guest cookies in memory during a request.
+A hosted agent can receive the frames and text it reads to write the analysis.
 
-`SKILL.md` in this folder is written for the agent. This page is for you.
+## Platforms
 
-## Install
-
-1. Install Node.js 20 or newer, yt-dlp and ffmpeg (ffprobe comes with it). On a Mac: `brew install node yt-dlp ffmpeg`. Windows and YouTube setup are in the [main README](../../../README.md#installation).
-2. Add the skill to your agent. In Claude Code:
-
-   ```text
-   /plugin marketplace add moultonpoint/skills
-   /plugin install moultonpoint-skills@moultonpoint
-   ```
-
-   Codex and local installs are in the [main README](../../../README.md#installation).
-
-## Use it
-
-Start a session in the folder where you want the report, then ask in plain words:
-
-| You want | Say |
-|---|---|
-| One video broken down | `Use analyze on <video link>.` |
-| What several videos share | `Analyze these and tell me what they have in common: <link> <link> <link>` |
-| A creator's best posts | `Analyze <TikTok profile or YouTube channel link>.` The agent ranks their last 30 posts first, picks the ones that beat their usual, adds a couple that didn't for contrast, and tells you why it picked them. |
-
-Links must be public and start with `https://`. Instagram usually needs your signed-in browser session, and the agent asks before using it; say no and that link is left out. Instagram videos have no usual views to compare and no captions, so their cards are thinner.
+- **Instagram.** A public profile link lists Reels from the public grid with available views or plays, likes and comments. The grid can omit dates. For an individual Reel, Analyze saves the creator handle and upload date when available. The Reel page or grid can supply the public view or play count. The public Reel fetch supplies no timed captions.
+- **TikTok.** A public profile link ranks up to 30 TikToks by performance against the creator’s usual views when enough posts have usable counts. An individual TikTok can supply views, likes, comments, shares, saves and English captions.
+- **YouTube Shorts.** Scout ranks up to 30 Shorts from the channel links above when enough posts have usable durations and view counts. Undated posts can enter the comparison. Scout rows with public views and missing durations have blank comparison scores. If a subtitle download is rate-limited with HTTP 429, Analyze retries without requesting subtitles. Long uploads receive neither a Shorts score nor a Shorts rank.
 
 ## What you get
 
-A folder `./analyze/<date>-<name>/` with:
+Look in `./analyze/<YYYY-MM-DD>-<short-slug>/` for the default run folder.
 
-- `report.html`: the report. It works offline and is safe to send to someone as one file.
-- `cheatsheet.html`: one printable page with what to take, the best openings and what to test.
-- `metrics.csv`: one row per video for a spreadsheet. Import the `id` column as text.
+- `report.html` opens offline. Full video cards include source links, sampled opening frames, detected scene changes, any available transcript and the agent’s notes on the opening, layout and story beats. A shared copy carries the embedded images, any included transcript and source links.
+- `metrics.csv` contains selected measurements for each video. Unavailable measurements have blank cells. Import `id` as text.
+- `cheatsheet.html` is a printable sheet with up to three takeaways, three openings and three tests when available. Each opening shows a spoken quote, on-screen text or a visual description, in that order of preference. Openings can appear without a comparison score.
+- Failed links appear in the report and CSV when some videos succeed. If every link fails, the agent reports the failures.
 
-With several videos the report opens on the best one against its creator's usual, then a board ranking every video, the patterns they share, the numbers side by side, and a full card per video.
+Each opening sample uses the frame nearest its half-second target in the first three seconds, labeled with the frame’s playback time. Scene changes are detected from the picture and can include graphics or transitions.
 
-## Reading the numbers
+When public counts support a comparison, the report shows the creator’s usual views or plays and how many times that count the post got. The board ranks scored videos within the same creator, platform, comparison source and kind of count. The usual is the median count of eligible posts by that creator. In reports with multiple videos, the board shows posting dates when available. It shows each available usual count and labels it as views or plays. The CSV includes `usual_count` and `multiple`, with each blank when unavailable.
 
-- **2.5×** means 2.5 times the creator's usual views: the middle of their other recent posts. Anything from 0.9× to 1.1× is about usual.
-- An older video is compared with newer posts, so its multiple runs high. The report says when that happens.
-- Everything comes from public counts. It can't see watch time or where viewers came from, and paid promotion can inflate views. A caption with a link or a #ad-style tag is flagged so you can check.
+For Instagram, the usual uses 5 to 30 other Reels on the creator’s public grid, using the same kind of count (plays or views). It skips rounded counts, known creator pins and Reels less than three days old according to the grid or, for undated grid entries, Reel pages fetched in the same batch. Reels with unknown dates or pin status can enter the comparison. Analyze skips the comparison if fewer than five are eligible. The same Reel can get a different multiple on a later run as the grid changes.
 
-## If something goes wrong
-
-- **A link fails to fetch:** check that it's public, then ask the agent to try again. TikTok sometimes returns empty lists.
-- **"report.html exists":** the folder already has a report. Ask for a new folder, or tell the agent to replace it.
-- **Check the install:** `node scripts/selfcheck.mjs` in this folder tests everything offline.
-
-MIT licensed. Made by [moultonpoint](https://linktr.ee/moultonpoint).
+Analyze uses available English captions. For local transcription, install a transcriber and supply a [compatible adapter](SKILL.md#workflow). Without either source, Analyze saves frames and leaves the transcript and words per minute empty. If local transcription fails, Analyze reports the failure and still saves the fetched video data and frames. When measurable, words per minute uses the span from the first timed speech to the last and skips bracketed sound cues such as `[door slams]`, including cues split across lines or adapter words. Pace from platform captions is an estimate. Analyze removes repeated display text from YouTube’s rolling captions.
